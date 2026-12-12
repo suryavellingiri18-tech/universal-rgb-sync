@@ -29,7 +29,7 @@ class LenovoHIDBackend(KeyboardBackend):
         if not self._handles:
             raise BackendUnavailableError("No Lenovo Legion 4-zone RGB HID device (0x048D) found.")
 
-        self.hw_brightness = 2  # 0=Off, 1=Low (50%), 2=High (100%)
+        self.hw_brightness = 2
         self.last_zones: (
             tuple[
                 tuple[int, int, int],
@@ -59,8 +59,8 @@ class LenovoHIDBackend(KeyboardBackend):
         pkt = bytearray(LEGION_REPORT_LEN)
         pkt[0] = LEGION_REPORT_ID
         pkt[1] = 0x16
-        pkt[2] = 0x00 if self.hw_brightness == 0 else 0x01  # 0x01 = Static mode
-        pkt[3] = 0x01  # Speed
+        pkt[2] = 0x00 if self.hw_brightness == 0 else 0x01
+        pkt[3] = 0x01
         pkt[4] = self.hw_brightness
 
         for z_idx, (r, g, b) in enumerate(zones):
@@ -70,10 +70,9 @@ class LenovoHIDBackend(KeyboardBackend):
             pkt[offset + 2] = b
 
         raw_bytes = bytes(pkt)
-        for handle in self._handles:
-            send_feature_report(handle, raw_bytes)
-
-        self.last_sig = sig
+        sent_ok = [bool(send_feature_report(handle, raw_bytes)) for handle in self._handles]
+        if sent_ok and all(sent_ok):
+            self.last_sig = sig
 
     def set_brightness(self, brightness: int, force: bool = False) -> None:
         level = max(0, min(255, int(brightness)))
@@ -88,11 +87,7 @@ class LenovoHIDBackend(KeyboardBackend):
             self._send_4zones(self.last_zones, force=force)
 
     def set_color(self, r: int, g: int, b: int, force: bool = False) -> None:
-        c = (
-            max(0, min(255, int(r))),
-            max(0, min(255, int(g))),
-            max(0, min(255, int(b))),
-        )
+        c = (max(0, min(255, int(r))), max(0, min(255, int(g))), max(0, min(255, int(b))))
         self._send_4zones((c, c, c, c), force=force)
 
     def set_zone_colors(

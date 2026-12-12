@@ -52,18 +52,18 @@ def evaluate_sleep_reason(
     in_audio: bool,
     idle_lim: int,
     low_bat: int,
-) -> str | None:
-    """Returns a shutoff reason string when battery or inactivity rules trigger."""
+) -> tuple[str, str] | None:
+    """Returns (category_key, display_reason) when battery or inactivity rules trigger."""
     if not on_ac and low_bat > 0 and bat_pct <= low_bat:
-        return f"Battery low ({bat_pct}% <= {low_bat}%)"
+        return ("low_battery", f"Battery low ({bat_pct}% <= {low_bat}%)")
     if idle_lim <= 0:
         return None
     idle_sec = get_idle_seconds()
     if idle_sec < idle_lim:
         return None
     if on_ac:
-        return None if in_audio else f"AC idle {idle_sec:.0f}s (no media)"
-    return f"Battery idle {idle_sec:.0f}s"
+        return None if in_audio else ("ac_idle", f"AC idle {idle_sec:.0f}s (no media)")
+    return ("bat_idle", f"Battery idle {idle_sec:.0f}s")
 
 
 def format_status_text(

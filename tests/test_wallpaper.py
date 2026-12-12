@@ -1,8 +1,9 @@
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 from PIL import Image
-from rgb_sync.wallpaper import extract_top_two_colors
+from rgb_sync.wallpaper import extract_top_two_colors, get_active_desktop_wallpaper
 
 
 class TestWallpaperExtraction(unittest.TestCase):
@@ -41,6 +42,16 @@ class TestWallpaperExtraction(unittest.TestCase):
         primary, secondary = extract_top_two_colors(path)
         self.assertEqual(primary, (220, 230, 255))
         self.assertEqual(secondary, (140, 190, 255))
+
+    def test_desktop_label_is_one_based_when_matched(self) -> None:
+        wp = self._save_temp_image(Image.new("RGB", (20, 20), (10, 200, 100)))
+        with patch(
+            "rgb_sync.wallpaper._lookup_registry_desktop_wallpaper",
+            return_value=("Desktop 2", wp),
+        ):
+            label, resolved_path = get_active_desktop_wallpaper()
+        self.assertEqual(label, "Desktop 2")
+        self.assertEqual(resolved_path, wp)
 
 
 if __name__ == "__main__":

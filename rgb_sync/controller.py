@@ -2,6 +2,7 @@ from dataclasses import dataclass
 import logging
 import threading
 import time
+from typing import Callable
 from .audio import AudioMonitor
 from .backends import KeyboardBackend, detect_backend
 from .config import ConfigManager
@@ -25,27 +26,44 @@ class _LoopState:
 
     on_ac: bool = True
     bat_pct: int = 100
-    desktop_ts: float = 0.0
-    power_ts: float = 0.0
-    send_ts: float = 0.0
+    desktop_ts: float = -10.0
+    power_ts: float = -10.0
+    send_ts: float = -10.0
     last_source: str = "wallpaper"
     last_custom: tuple[int, int, int] | None = None
     in_audio: bool = False
     paused: bool = False
     is_off: bool = False
-    off_reason: str = ""
+    off_category: str = ""
 
 
 class RGBController(threading.Thread):
     """Coordinates virtual desktop wallpapers, audio sync, power rules, and RGB hardware."""
 
-    def __init__(self, cfg: ConfigManager, stop_event: threading.Event, on_visual_change=None):
+    def __init__(
+        self,
+        cfg: ConfigManager,
+        stop_event: threading.Event,
+        on_visual_change=None,
+        backend: KeyboardBackend | None = None,
+        clock: Callable[[], float] | None = None,
+        audio_monitor_factory: Callable[[threading.Event, ConfigManager], object] | None = None,
+    ):
         super().__init__(daemon=True)
         self.cfg = cfg
         self.stop_event = stop_event
         self.on_visual_change = on_visual_change
+        self._clock: Callable[[], float] = clock if clock is not None else time.perf_counter
+        self._audio_factory = (
+            audio_monitor_factory
+            if audio_monitor_factory is not None
+            else (lambda ev, c: AudioMonitor(ev, cfg=c))
+        )
+
         preferred = str(cfg.get("backend"))
-        self.backend: KeyboardBackend = detect_backend(preferred)
+        self.backend: KeyboardBackend = (
+            backend if backend is not None else detect_backend(preferred)
+        )
         self.active_backend_pref = preferred
         self.status_text = "Starting..."
         self.wallpaper_accent = (52, 167, 220)
@@ -82,8 +100,7 @@ class RGBController(threading.Thread):
             return
         self.backend.set_color(*base_rgb, force=force)
 
-    def _poll_desktop(self, source: str, enabled: bool, bright: int) -> None:
-        """Polls the active Windows 11 Virtual Desktop wallpaper and caches its colors."""
+    def _poll_desktop_once(self, source: str, enabled: bool, bright: int) -> None:
         name, path = get_active_desktop_wallpaper()
         if not path.exists():
             return
@@ -109,20 +126,30 @@ class RGBController(threading.Thread):
                 secondary,
             )
 
+    def _poll_desktop(self, source: str, enabled: bool, bright: int) -> None:
+        """Safely polls active wallpaper colors while preserving last valid state on error."""
+        try:
+            self._poll_desktop_once(source, enabled, bright)
+        except Exception as exc:
+            logging.warning("Wallpaper poll failed (%s); keeping previous palette.", exc)
+
     def _refresh_polls(self, now: float, source: str, enabled: bool) -> int:
         st = self._st
-        bright = get_effective_brightness(self.cfg, st.on_ac)
         if now - st.desktop_ts >= DESKTOP_POLL_SECONDS:
-            self._poll_desktop(source, enabled, bright)
+            self._poll_desktop(source, enabled, get_effective_brightness(self.cfg, st.on_ac))
             st.desktop_ts = now
         if now - st.power_ts >= 1.0:
-            new_ac, st.bat_pct = get_power_status()
-            if new_ac != st.on_ac:
-                logging.info("Power state changed -> Charger=%s (Battery=%d%%)", new_ac, st.bat_pct)
-                st.on_ac = new_ac
-            bright = get_effective_brightness(self.cfg, st.on_ac)
+            try:
+                new_ac, new_bat = get_power_status()
+                if new_ac != st.on_ac:
+                    logging.info(
+                        "Power state changed -> Charger=%s (Battery=%d%%)", new_ac, new_bat
+                    )
+                st.on_ac, st.bat_pct = new_ac, new_bat
+            except Exception as exc:
+                logging.warning("Power status poll failed (%s); keeping last state.", exc)
             st.power_ts = now
-        return bright
+        return get_effective_brightness(self.cfg, st.on_ac)
 
     def _maybe_switch_backend(
         self, bright: int, source: str, base_rgb: tuple[int, int, int]
@@ -162,7 +189,7 @@ class RGBController(threading.Thread):
         if not enabled:
             self.status_text = f"Paused | {self.backend.id.upper()}"
             if not st.paused:
-                st.paused, st.in_audio, st.is_off = True, False, False
+                st.paused, st.in_audio, st.is_off, st.off_category = True, False, False, ""
                 self._apply_static(source, base_rgb, bright=bright, force=True)
             return False
 
@@ -190,24 +217,25 @@ class RGBController(threading.Thread):
     ) -> bool:
         """Turns LEDs off on idle/low-battery and restores them on activity."""
         st = self._st
-        reason = evaluate_sleep_reason(
+        outcome = evaluate_sleep_reason(
             st.on_ac,
             st.bat_pct,
             in_audio,
             int(self.cfg.get("idle_timeout_seconds")),
             int(self.cfg.get("low_battery_off_percent")),
         )
-        if reason is not None:
+        if outcome is not None:
+            category, reason = outcome
             self.status_text = f"Sleep ({reason})"
-            if not st.is_off or reason != st.off_reason:
-                st.is_off, st.off_reason, st.in_audio = True, reason, False
+            if not st.is_off or category != st.off_category:
+                st.is_off, st.off_category, st.in_audio = True, category, False
                 self._applied_bright = 0
                 self.backend.turn_off()
                 logging.info("Backlight OFF -> %s", reason)
             return True
 
         if st.is_off:
-            st.is_off, st.off_reason = False, ""
+            st.is_off, st.off_category = False, ""
             self._apply_static(source, base_rgb, bright=bright, force=True)
             logging.info(
                 "Backlight ON -> Activity restored (AC=%s, Bat=%d%%)", st.on_ac, st.bat_pct
@@ -215,14 +243,12 @@ class RGBController(threading.Thread):
         return False
 
     @staticmethod
-    def _read_audio_state(audio: AudioMonitor, now: float, source: str, mode: str, adaptive: bool):
+    def _read_audio_state(audio, now: float, mode: str, adaptive: bool):
         with audio.lock:
             last_audio, smooth = audio.last_active, audio.smooth.copy()
             tempo = audio.tempo_score if adaptive else None
             mood = audio.mood_label
-        in_audio = (
-            source == "wallpaper" and mode != "off" and (now - last_audio) < SILENCE_HOLD_SECONDS
-        )
+        in_audio = (mode != "off") and ((now - last_audio) < SILENCE_HOLD_SECONDS)
         return (in_audio, smooth, tempo, mood)
 
     def _update_output(
@@ -237,21 +263,24 @@ class RGBController(threading.Thread):
         bright: int,
     ) -> None:
         st = self._st
-        if in_audio and self._pair is not None:
-            st.in_audio = True
-            if now - st.send_ts >= (1.0 / TARGET_FPS):
-                min_glow = float(self.cfg.get("min_pulse_brightness"))
-                render_audio_frame(
-                    self.backend, self._pair, audio_mode, smooth, min_glow, tempo, now
-                )
-                st.send_ts = now
-            return
+        try:
+            if in_audio and source == "wallpaper" and self._pair is not None:
+                st.in_audio = True
+                if now - st.send_ts >= (1.0 / TARGET_FPS):
+                    min_glow = float(self.cfg.get("min_pulse_brightness"))
+                    render_audio_frame(
+                        self.backend, self._pair, audio_mode, smooth, min_glow, tempo, now
+                    )
+                    st.send_ts = now
+                return
 
-        force = st.in_audio
-        st.in_audio = False
-        self._apply_static(source, base_rgb, bright=(bright if force else None), force=force)
+            force = st.in_audio
+            st.in_audio = False
+            self._apply_static(source, base_rgb, bright=(bright if force else None), force=force)
+        except Exception as exc:
+            logging.warning("Hardware output update failed (%s); continuing.", exc)
 
-    def _tick(self, now: float, audio: AudioMonitor) -> float:
+    def _tick(self, now: float, audio) -> float:
         """Executes one controller iteration and returns the sleep interval in seconds."""
         enabled = bool(self.cfg.get("enabled"))
         source = str(self.cfg.get("color_source"))
@@ -266,9 +295,7 @@ class RGBController(threading.Thread):
 
         audio_mode = str(self.cfg.get("audio_mode"))
         adaptive = bool(self.cfg.get("adaptive_tempo"))
-        in_audio, smooth, tempo, mood = self._read_audio_state(
-            audio, now, source, audio_mode, adaptive
-        )
+        in_audio, smooth, tempo, mood = self._read_audio_state(audio, now, audio_mode, adaptive)
         self._sync_brightness(bright, in_audio, source, base_rgb)
         if self._handle_sleep(in_audio, source, base_rgb, bright):
             return 0.05
@@ -317,13 +344,16 @@ class RGBController(threading.Thread):
             on_ac,
             bat_pct,
         )
-        audio = AudioMonitor(self.stop_event, cfg=self.cfg)
+        audio = self._audio_factory(self.stop_event, self.cfg)
         audio.start()
 
         try:
             while not self.stop_event.is_set():
-                time.sleep(self._tick(time.perf_counter(), audio))
-        except Exception as exc:
-            logging.exception("Fatal error in RGBController: %s", exc)
+                try:
+                    sleep_s = self._tick(self._clock(), audio)
+                except Exception as exc:
+                    logging.warning("Tick error recovered (%s); continuing loop.", exc)
+                    sleep_s = 0.05
+                self.stop_event.wait(timeout=sleep_s)
         finally:
             self._shutdown()

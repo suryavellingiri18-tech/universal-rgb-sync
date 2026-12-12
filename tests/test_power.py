@@ -28,30 +28,36 @@ class TestPowerRules(unittest.TestCase):
         self.assertEqual(get_effective_brightness(cfg, on_ac=False), 190)
 
     def test_low_battery_triggers_sleep_immediately(self) -> None:
-        reason = evaluate_sleep_reason(
+        outcome = evaluate_sleep_reason(
             on_ac=False, bat_pct=15, in_audio=True, idle_lim=120, low_bat=20
         )
-        self.assertIsNotNone(reason)
-        self.assertIn("Battery low", reason)
+        self.assertIsNotNone(outcome)
+        assert outcome is not None
+        self.assertEqual(outcome[0], "low_battery")
+        self.assertIn("Battery low", outcome[1])
 
     @patch("rgb_sync.power.get_idle_seconds", return_value=180.0)
     def test_ac_idle_respects_active_media(self, _mock_idle) -> None:
         self.assertIsNone(
             evaluate_sleep_reason(on_ac=True, bat_pct=100, in_audio=True, idle_lim=120, low_bat=20)
         )
-        reason = evaluate_sleep_reason(
+        outcome = evaluate_sleep_reason(
             on_ac=True, bat_pct=100, in_audio=False, idle_lim=120, low_bat=20
         )
-        self.assertIsNotNone(reason)
-        self.assertIn("AC idle", reason)
+        self.assertIsNotNone(outcome)
+        assert outcome is not None
+        self.assertEqual(outcome[0], "ac_idle")
+        self.assertIn("AC idle", outcome[1])
 
     @patch("rgb_sync.power.get_idle_seconds", return_value=180.0)
     def test_battery_idle_turns_off_even_with_media(self, _mock_idle) -> None:
-        reason = evaluate_sleep_reason(
+        outcome = evaluate_sleep_reason(
             on_ac=False, bat_pct=80, in_audio=True, idle_lim=120, low_bat=20
         )
-        self.assertIsNotNone(reason)
-        self.assertIn("Battery idle", reason)
+        self.assertIsNotNone(outcome)
+        assert outcome is not None
+        self.assertEqual(outcome[0], "bat_idle")
+        self.assertIn("Battery idle", outcome[1])
 
     def test_format_status_text_modes(self) -> None:
         custom = format_status_text(

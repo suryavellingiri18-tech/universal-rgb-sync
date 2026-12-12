@@ -1,4 +1,5 @@
 import colorsys
+import logging
 import os
 from pathlib import Path
 import uuid
@@ -6,29 +7,40 @@ import winreg
 from PIL import Image
 
 
+def _lookup_registry_desktop_wallpaper(vd_base: str) -> tuple[str, Path] | None:
+    with winreg.OpenKey(winreg.HKEY_CURRENT_USER, vd_base) as vd_key:
+        raw_guid, _ = winreg.QueryValueEx(vd_key, "CurrentVirtualDesktop")
+        active_guid = f"{{{uuid.UUID(bytes_le=raw_guid)}}}".lower()
+
+    with winreg.OpenKey(winreg.HKEY_CURRENT_USER, f"{vd_base}\\Desktops") as desktops_key:
+        idx = 0
+        while True:
+            try:
+                sub_guid = winreg.EnumKey(desktops_key, idx)
+            except OSError:
+                break
+            desktop_num = idx + 1
+            idx += 1
+            if sub_guid.lower() == active_guid:
+                with winreg.OpenKey(desktops_key, sub_guid) as d_key:
+                    wp_str, _ = winreg.QueryValueEx(d_key, "Wallpaper")
+                    if wp_str and Path(wp_str).exists():
+                        return (f"Desktop {desktop_num}", Path(wp_str))
+    return None
+
+
 def get_active_desktop_wallpaper() -> tuple[str, Path]:
     """Resolves the active Windows 11 Virtual Desktop wallpaper path from the Registry."""
     vd_base = r"Software\Microsoft\Windows\CurrentVersion\Explorer\VirtualDesktops"
     try:
-        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, vd_base) as vd_key:
-            raw_guid, _ = winreg.QueryValueEx(vd_key, "CurrentVirtualDesktop")
-            active_guid = f"{{{uuid.UUID(bytes_le=raw_guid)}}}".lower()
-
-        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, f"{vd_base}\\Desktops") as desktops_key:
-            idx = 0
-            while True:
-                try:
-                    sub_guid = winreg.EnumKey(desktops_key, idx)
-                    idx += 1
-                    if sub_guid.lower() == active_guid:
-                        with winreg.OpenKey(desktops_key, sub_guid) as d_key:
-                            wp_str, _ = winreg.QueryValueEx(d_key, "Wallpaper")
-                            if wp_str and Path(wp_str).exists():
-                                return (f"Desktop {idx}", Path(wp_str))
-                except OSError:
-                    break
-    except OSError:
-        pass
+        resolved = _lookup_registry_desktop_wallpaper(vd_base)
+        if resolved is not None:
+            return resolved
+        logging.debug(
+            "No per-desktop Wallpaper entry matched; falling back to TranscodedWallpaper."
+        )
+    except OSError as exc:
+        logging.debug("VirtualDesktops registry lookup unavailable (%s); falling back.", exc)
 
     fallback = Path(os.environ["APPDATA"]) / r"Microsoft\Windows\Themes\TranscodedWallpaper"
     return ("Default Desktop", fallback)
@@ -94,7 +106,9 @@ def _pick_secondary(
     return (int(round(r_f * 255)), int(round(g_f * 255)), int(round(b_f * 255)))
 
 
-def extract_top_two_colors(image_path: Path) -> tuple[tuple[int, int, int], tuple[int, int, int]]:
+def extract_top_two_colors(
+    image_path: Path,
+) -> tuple[tuple[int, int, int], tuple[int, int, int]]:
     """Extracts the primary and secondary vivid hue clusters from a wallpaper image."""
     rgb_img = Image.open(image_path).convert("RGB").resize((150, 150))
     weights, r_sums, g_sums, b_sums = _accumulate_hue_bins(rgb_img, bins=24)

@@ -1,0 +1,166 @@
+from pathlib import Path
+import tempfile
+import threading
+import unittest
+from unittest.mock import patch
+import numpy as np
+from rgb_sync.backends.base import KeyboardBackend
+from rgb_sync.config import ConfigManager
+from rgb_sync.controller import RGBController
+
+
+class _FakeClock:
+    def __init__(self, start: float = 100.0):
+        self.now = start
+
+    def __call__(self) -> float:
+        return self.now
+
+    def advance(self, seconds: float) -> None:
+        self.now += seconds
+
+
+class _FakeBackend(KeyboardBackend):
+    id = "fake"
+    name = "Fake Test Backend"
+    supports_zones = False
+
+    def __init__(self):
+        self.brightness_calls: list[tuple[int, bool]] = []
+        self.color_calls: list[tuple[int, int, int, bool]] = []
+        self.turn_off_calls = 0
+        self.closed = False
+
+    def set_brightness(self, brightness: int, force: bool = False) -> None:
+        self.brightness_calls.append((brightness, force))
+
+    def set_color(self, r: int, g: int, b: int, force: bool = False) -> None:
+        self.color_calls.append((r, g, b, force))
+
+    def turn_off(self) -> None:
+        self.turn_off_calls += 1
+        self.set_color(0, 0, 0, force=True)
+
+    def close(self) -> None:
+        self.closed = True
+
+
+class _FakeAudioMonitor:
+    def __init__(self, stop_event: threading.Event, cfg):
+        self.stop_event = stop_event
+        self.cfg = cfg
+        self.lock = threading.Lock()
+        self.last_active = -999.0
+        self.smooth = np.zeros(3, dtype=np.float32)
+        self.tempo_score = 0.50
+        self.mood_label = "Balanced"
+
+    def start(self) -> None:
+        pass
+
+    def set_active(self, ts: float, mood: str = "Energetic") -> None:
+        with self.lock:
+            self.last_active = ts
+            self.mood_label = mood
+
+
+class TestControllerStateMachine(unittest.TestCase):
+    def _make_cfg(self, overrides: dict | None = None) -> ConfigManager:
+        tmp = tempfile.NamedTemporaryFile(suffix=".json", delete=False)
+        tmp.close()
+        path = Path(tmp.name)
+        path.unlink()
+        self.addCleanup(lambda: path.unlink(missing_ok=True))
+        cfg = ConfigManager(path)
+        if overrides:
+            cfg.update_many(overrides)
+        return cfg
+
+    def test_corrupt_wallpaper_does_not_kill_controller(self) -> None:
+        bad_img = tempfile.NamedTemporaryFile(suffix=".png", delete=False)
+        bad_img.write(b"not-a-valid-png")
+        bad_img.close()
+        bad_path = Path(bad_img.name)
+        self.addCleanup(lambda: bad_path.unlink(missing_ok=True))
+
+        cfg = self._make_cfg({"backend": "fake", "color_source": "wallpaper"})
+        backend = _FakeBackend()
+        clock = _FakeClock(start=200.0)
+        stop = threading.Event()
+        mon = _FakeAudioMonitor(stop, cfg)
+
+        with (
+            patch("rgb_sync.controller.get_power_status", return_value=(True, 100)),
+            patch(
+                "rgb_sync.controller.get_active_desktop_wallpaper",
+                return_value=("Desktop 1", bad_path),
+            ),
+        ):
+            ctrl = RGBController(cfg, stop, backend=backend, clock=clock)
+            ctrl._tick(clock(), mon)
+            clock.advance(0.2)
+            ctrl._tick(clock(), mon)
+            clock.advance(0.2)
+            ctrl._tick(clock(), mon)
+            ctrl._shutdown()
+
+        self.assertTrue(backend.closed)
+        self.assertGreaterEqual(len(backend.color_calls), 2)
+
+    def test_custom_mode_with_ac_audio_avoids_idle_sleep(self) -> None:
+        cfg = self._make_cfg(
+            {
+                "backend": "fake",
+                "color_source": "custom",
+                "custom_color": [10, 20, 255],
+                "audio_mode": "duotone",
+                "idle_timeout_seconds": 60,
+            }
+        )
+        backend = _FakeBackend()
+        clock = _FakeClock(start=500.0)
+        stop = threading.Event()
+        mon = _FakeAudioMonitor(stop, cfg)
+
+        with (
+            patch("rgb_sync.controller.get_power_status", return_value=(True, 100)),
+            patch("rgb_sync.power.get_idle_seconds", return_value=120.0),
+        ):
+            ctrl = RGBController(cfg, stop, backend=backend, clock=clock)
+            ctrl._st.on_ac = True
+            ctrl._st.bat_pct = 100
+
+            mon.set_active(ts=499.8, mood="Energetic")
+            ctrl._tick(clock(), mon)
+            self.assertEqual(backend.turn_off_calls, 0)
+            self.assertNotIn("Sleep", ctrl.status_text)
+
+            clock.advance(2.0)
+            ctrl._tick(clock(), mon)
+            self.assertEqual(backend.turn_off_calls, 1)
+
+    def test_sleep_turns_off_once_across_repeated_idle_ticks(self) -> None:
+        cfg = self._make_cfg({"backend": "fake", "idle_timeout_seconds": 30})
+        backend = _FakeBackend()
+        clock = _FakeClock(start=1000.0)
+        stop = threading.Event()
+        mon = _FakeAudioMonitor(stop, cfg)
+
+        with (
+            patch("rgb_sync.controller.get_power_status", return_value=(False, 90)),
+            patch("rgb_sync.power.get_idle_seconds", side_effect=[35.0, 36.0, 37.0]),
+        ):
+            ctrl = RGBController(cfg, stop, backend=backend, clock=clock)
+            ctrl._st.on_ac = False
+            ctrl._st.bat_pct = 90
+
+            for _ in range(3):
+                clock.advance(1.0)
+                ctrl._tick(clock(), mon)
+
+        self.assertEqual(backend.turn_off_calls, 1)
+        self.assertIn("Sleep", ctrl.status_text)
+
+
+if __name__ == "__main__":
+    unittest.main()
