@@ -1,4 +1,3 @@
-from rgb_sync.power import get_effective_brightness
 from pathlib import Path
 import tempfile
 import threading
@@ -314,9 +313,9 @@ class TestControllerStateMachine(unittest.TestCase):
             ctrl = RGBController(cfg, stop, backend=backend, clock=clock, app_monitor=None)
             ctrl._tick(clock(), mon)
             self.assertTrue(ctrl._st.bt_audio_active)
-            self.assertIsNotNone(ctrl._st.bt_audio_pair)
+            self.assertIsNone(ctrl._st.bt_audio_pair)
 
-            # Past SILENCE_HOLD_SECONDS: inactive loopback clears Bluetooth pulse.
+            # Past SILENCE_HOLD_SECONDS: inactive loopback clears Bluetooth activity.
             clock.advance(2.0)
             ctrl._tick(clock(), mon)
             self.assertFalse(ctrl._st.bt_audio_active)
@@ -329,13 +328,14 @@ class TestControllerStateMachine(unittest.TestCase):
             ctrl._tick(clock(), mon)
             self.assertEqual(len(backend.color_calls), calls_settled)
 
-    def test_custom_bluetooth_accent_and_glow_settings(self) -> None:
+    def test_bluetooth_settings_do_not_override_selected_palette(self) -> None:
         cfg = self._make_cfg(
             {
                 "backend": "fake",
                 "color_source": "custom",
                 "custom_color": [200, 40, 40],
                 "audio_mode": "duotone",
+                "min_pulse_brightness": 0.35,
                 "bluetooth_accent_rgb": [250, 120, 20],
                 "bluetooth_secondary_rgb": [180, 50, 220],
                 "bluetooth_min_pulse_glow": 0.42,
@@ -353,11 +353,14 @@ class TestControllerStateMachine(unittest.TestCase):
         with patch("rgb_sync.controller.get_power_status", return_value=(True, 100)):
             ctrl = RGBController(cfg, stop, backend=backend, clock=clock, app_monitor=None)
             ctrl._tick(clock(), mon)
+
             self.assertTrue(ctrl._st.bt_audio_active)
-            self.assertAlmostEqual(ctrl._effective_min_glow(), 0.42, places=2)
-            eff_bright = ctrl._resolve_bright(get_effective_brightness(cfg, True))
-            expected_pair = ctrl._bluetooth_palette_pair("custom", (200, 40, 40), eff_bright)
-            self.assertEqual(ctrl._st.bt_audio_pair, expected_pair)
+            self.assertIsNone(ctrl._st.bt_audio_pair)
+
+            expected_pair = ctrl._base_source_pair("custom", (200, 40, 40))
+            self.assertEqual(ctrl._effective_pair("custom", (200, 40, 40)), expected_pair)
+
+            self.assertAlmostEqual(ctrl._effective_min_glow(), 0.35, places=2)
 
 
 if __name__ == "__main__":
