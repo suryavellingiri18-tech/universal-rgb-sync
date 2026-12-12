@@ -100,6 +100,8 @@ class RGBController(threading.Thread):
         self._applied_bright: int | None = None
         self._engine = ColourTransitionEngine(durations=cfg.get("transition_durations"))
         self._st = _LoopState()
+        self._last_loopback_active: bool | None = None
+        self._last_audio_device: str | None = None
 
     def _notify_visual(self, rgb: tuple[int, int, int], enabled: bool) -> None:
         self.active_accent = rgb
@@ -394,13 +396,38 @@ class RGBController(threading.Thread):
             )
         return False
 
-    @staticmethod
-    def _read_audio_state(audio, now: float, mode: str, adaptive: bool):
+    def _log_audio_routing_state(self, audio, in_audio: bool, mode: str) -> None:
+        dev_name = getattr(audio, "active_device_name", None)
+        is_bt = bool(getattr(audio, "is_bluetooth_device", False))
+        if dev_name is not None and dev_name != self._last_audio_device:
+            self._last_audio_device = dev_name
+            route = "Bluetooth" if is_bt else "Local/Loopback"
+            logging.info("Audio routing -> device='%s' (%s)", dev_name, route)
+
+        if mode == "off":
+            return
+        if in_audio != self._last_loopback_active:
+            self._last_loopback_active = in_audio
+            if in_audio:
+                logging.info(
+                    "Loopback audio active -> device='%s' (bluetooth=%s)",
+                    dev_name or "default",
+                    is_bt,
+                )
+            else:
+                logging.info(
+                    "Loopback audio inactive -> device='%s' (bluetooth=%s); pausing pulse.",
+                    dev_name or "default",
+                    is_bt,
+                )
+
+    def _read_audio_state(self, audio, now: float, mode: str, adaptive: bool):
         with audio.lock:
             last_audio, smooth = audio.last_active, audio.smooth.copy()
             tempo = audio.tempo_score if adaptive else None
             mood = audio.mood_label
         in_audio = (mode != "off") and ((now - last_audio) < SILENCE_HOLD_SECONDS)
+        self._log_audio_routing_state(audio, in_audio, mode)
         return (in_audio, smooth, tempo, mood)
 
     def _emit_pulse_frame(

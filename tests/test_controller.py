@@ -225,6 +225,36 @@ class TestControllerStateMachine(unittest.TestCase):
             ctrl._tick(clock(), mon)
             self.assertIsNone(ctrl._st.app_profile)
 
+    def test_logs_loopback_inactive_and_bluetooth_switch(self) -> None:
+        cfg = self._make_cfg(
+            {
+                "backend": "fake",
+                "color_source": "custom",
+                "custom_color": [40, 80, 160],
+                "audio_mode": "duotone",
+            }
+        )
+        backend = _FakeBackend()
+        clock = _FakeClock(start=500.0)
+        stop = threading.Event()
+        mon = _FakeAudioMonitor(stop, cfg)
+        mon.active_device_name = "WH-1000XM5 (Bluetooth)"
+        mon.is_bluetooth_device = True
+        mon.set_active(ts=499.9, mood="Calm")
+
+        with (
+            patch("rgb_sync.controller.get_power_status", return_value=(True, 100)),
+            self.assertLogs(level="INFO") as cm,
+        ):
+            ctrl = RGBController(cfg, stop, backend=backend, clock=clock, app_monitor=None)
+            ctrl._tick(clock(), mon)
+            clock.advance(2.0)
+            ctrl._tick(clock(), mon)
+
+        joined = "\n".join(cm.output)
+        self.assertIn("WH-1000XM5 (Bluetooth)", joined)
+        self.assertIn("Loopback audio inactive", joined)
+
 
 if __name__ == "__main__":
     unittest.main()
