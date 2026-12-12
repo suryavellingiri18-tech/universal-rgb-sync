@@ -161,6 +161,70 @@ class TestControllerStateMachine(unittest.TestCase):
         self.assertEqual(backend.turn_off_calls, 1)
         self.assertIn("Sleep", ctrl.status_text)
 
+    def test_smtc_artwork_sets_palette_and_audio_pulses(self) -> None:
+        from io import BytesIO
+        from PIL import Image
+        from rgb_sync.media_intelligence import MediaSessionSnapshot
+
+        img = Image.new("RGB", (40, 20), (20, 110, 235))
+        for x in range(20, 40):
+            for y in range(20):
+                img.putpixel((x, y), (220, 140, 30))
+        buf = BytesIO()
+        img.save(buf, format="PNG")
+
+        snap = MediaSessionSnapshot(
+            app_id="Spotify.exe",
+            title="Night Drive",
+            artist="Artist",
+            album="Album",
+            is_playing=True,
+            artwork_bytes=buf.getvalue(),
+        )
+        cfg = self._make_cfg(
+            {"backend": "fake", "color_source": "wallpaper", "audio_mode": "duotone"}
+        )
+        backend = _FakeBackend()
+        clock = _FakeClock(start=300.0)
+        stop = threading.Event()
+        mon = _FakeAudioMonitor(stop, cfg)
+        mon.set_active(ts=299.9, mood="Energetic")
+        mon.smooth = np.array([0.8, 0.5, 0.3], dtype=np.float32)
+
+        with patch("rgb_sync.controller.get_power_status", return_value=(True, 100)):
+            ctrl = RGBController(cfg, stop, backend=backend, clock=clock, smtc_fetcher=lambda: snap)
+            clock.advance(1.0)
+            ctrl._tick(clock(), mon)
+            clock.advance(2.0)
+            ctrl._tick(clock(), mon)
+
+        self.assertTrue(ctrl._st.media_active)
+        self.assertGreater(len(backend.color_calls), 0)
+
+    def test_foreground_app_triggers_transition_and_reverts(self) -> None:
+        from rgb_sync.app_intelligence import ApplicationMonitor
+
+        procs = iter(["code.exe", ""])
+        app_mon = ApplicationMonitor(process_provider=lambda: next(procs, ""))
+        cfg = self._make_cfg(
+            {"backend": "fake", "color_source": "custom", "custom_color": [10, 20, 30]}
+        )
+        backend = _FakeBackend()
+        clock = _FakeClock(start=600.0)
+        stop = threading.Event()
+        mon = _FakeAudioMonitor(stop, cfg)
+
+        with patch("rgb_sync.controller.get_power_status", return_value=(True, 100)):
+            ctrl = RGBController(cfg, stop, backend=backend, clock=clock, app_monitor=app_mon)
+            clock.advance(0.6)
+            ctrl._tick(clock(), mon)
+            self.assertIsNotNone(ctrl._st.app_profile)
+            self.assertTrue(ctrl._engine.is_transitioning)
+
+            clock.advance(0.6)
+            ctrl._tick(clock(), mon)
+            self.assertIsNone(ctrl._st.app_profile)
+
 
 if __name__ == "__main__":
     unittest.main()
