@@ -8,6 +8,8 @@ DEFAULT_TRANSITION_DURATIONS: dict[str, float] = {
     "media_paused": 1.5,
     "app_changed": 0.7,
     "manual_color": 0.25,
+    "ambient_changed": 0.45,
+    "bluetooth_audio": 0.45,
 }
 
 RGB = tuple[int, int, int]

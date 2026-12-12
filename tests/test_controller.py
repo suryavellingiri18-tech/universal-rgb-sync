@@ -255,6 +255,79 @@ class TestControllerStateMachine(unittest.TestCase):
         self.assertIn("WH-1000XM5 (Bluetooth)", joined)
         self.assertIn("Loopback audio inactive", joined)
 
+    def test_ambient_source_triggers_transition_without_retaining_frames(self) -> None:
+        from PIL import Image
+        from rgb_sync.ambient_capture import AmbientCaptureConfig, AmbientCaptureEngine
+
+        def make_frame() -> Image.Image:
+            img = Image.new("RGB", (64, 36), (240, 30, 30))
+            for x in range(32, 64):
+                for y in range(36):
+                    img.putpixel((x, y), (20, 140, 245))
+            return img
+
+        amb_engine = AmbientCaptureEngine(
+            frame_provider=make_frame,
+            config=AmbientCaptureConfig(enabled=True, poll_interval_s=0.15),
+        )
+        cfg = self._make_cfg(
+            {
+                "backend": "fake",
+                "color_source": "ambient",
+                "ambient_capture_enabled": True,
+                "ambient_poll_interval": 0.15,
+            }
+        )
+        backend = _FakeBackend()
+        clock = _FakeClock(start=800.0)
+        stop = threading.Event()
+        mon = _FakeAudioMonitor(stop, cfg)
+
+        with patch("rgb_sync.controller.get_power_status", return_value=(True, 100)):
+            ctrl = RGBController(cfg, stop, backend=backend, clock=clock, ambient_engine=amb_engine)
+            clock.advance(0.2)
+            ctrl._tick(clock(), mon)
+            self.assertIsNotNone(ctrl._st.ambient_pair)
+            self.assertTrue(ctrl._engine.is_transitioning)
+            self.assertFalse(hasattr(ctrl._st, "last_frame"))
+
+    def test_bluetooth_audio_adapts_lighting_and_respects_inactivity(self) -> None:
+        cfg = self._make_cfg(
+            {
+                "backend": "fake",
+                "color_source": "custom",
+                "custom_color": [200, 40, 40],
+                "audio_mode": "duotone",
+            }
+        )
+        backend = _FakeBackend()
+        clock = _FakeClock(start=900.0)
+        stop = threading.Event()
+        mon = _FakeAudioMonitor(stop, cfg)
+        mon.active_device_name = "MS-22 Bluetooth"
+        mon.is_bluetooth_device = True
+        mon.set_active(ts=899.9, mood="Energetic")
+        mon.smooth = np.array([0.7, 0.5, 0.4], dtype=np.float32)
+
+        with patch("rgb_sync.controller.get_power_status", return_value=(True, 100)):
+            ctrl = RGBController(cfg, stop, backend=backend, clock=clock, app_monitor=None)
+            ctrl._tick(clock(), mon)
+            self.assertTrue(ctrl._st.bt_audio_active)
+            self.assertIsNotNone(ctrl._st.bt_audio_pair)
+
+            # Past SILENCE_HOLD_SECONDS: inactive loopback clears Bluetooth pulse.
+            clock.advance(2.0)
+            ctrl._tick(clock(), mon)
+            self.assertFalse(ctrl._st.bt_audio_active)
+            self.assertFalse(ctrl._st.in_audio)
+            # Let the 0.45s revert transition settle before checking idle quiescence.
+            clock.advance(1.0)
+            ctrl._tick(clock(), mon)
+            calls_settled = len(backend.color_calls)
+            clock.advance(1.0)
+            ctrl._tick(clock(), mon)
+            self.assertEqual(len(backend.color_calls), calls_settled)
+
 
 if __name__ == "__main__":
     unittest.main()

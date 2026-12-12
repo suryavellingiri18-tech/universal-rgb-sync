@@ -45,33 +45,6 @@ def _band_means(spectrum: np.ndarray, masks: tuple) -> np.ndarray:
 
 
 class AudioMonitor(threading.Thread):
-    def record_output_device(self, device_name: str | None) -> None:
-        """Logs when the active audio output device changes, highlighting Bluetooth."""
-        clean, is_bt = classify_output_device(device_name)
-        with self.lock:
-            changed = (clean != self.active_device_name) or (is_bt != self.is_bluetooth_device)
-            self.active_device_name = clean
-            self.is_bluetooth_device = is_bt
-        if changed:
-            route_tag = "Bluetooth" if is_bt else "Standard"
-            logging.info("Audio output device -> '%s' [%s]", clean, route_tag)
-
-    def mark_loopback_active(self, active: bool) -> None:
-        """Logs once when loopback audio transitions between active and inactive."""
-        with self.lock:
-            changed = active != self.loopback_active
-            self.loopback_active = active
-            dev = self.active_device_name
-            is_bt = self.is_bluetooth_device
-        if not changed:
-            return
-        if active:
-            logging.info("Loopback audio active on '%s' (bluetooth=%s)", dev, is_bt)
-        else:
-            logging.info("Loopback audio inactive on '%s' (bluetooth=%s)", dev, is_bt)
-
-
-class AudioMonitor(threading.Thread):
     """Non-blocking WASAPI loopback FFT capture thread."""
 
     def __init__(self, stop_event: threading.Event, cfg=None):
@@ -213,7 +186,11 @@ class AudioMonitor(threading.Thread):
             p.terminate()
 
 
-BLUETOOTH_MARKERS = ("bluetooth", "hands-free", "headset", "buds", "airpods", "bt ")
+BLUETOOTH_MARKERS = (
+    ("bluetooth", "hands-free", "headset", "buds", "airpods", "bt "),
+    "ms-22",
+    "ms22",
+)
 
 
 def classify_output_device(device_name: str | None) -> tuple[str, bool]:

@@ -3,10 +3,20 @@ import logging
 import threading
 import time
 from typing import Callable
+from .ambient_capture import (
+    AmbientCaptureConfig,
+    AmbientCaptureEngine,
+    AmbientGateState,
+    ColorPair,
+)
 from .app_intelligence import ApplicationMonitor, LightingProfile
 from .audio import AudioMonitor
 from .backends import KeyboardBackend, detect_backend
-from .colour_engine import ColourTransitionEngine, apply_contrast_guard
+from .colour_engine import (
+    ColourTransitionEngine,
+    apply_contrast_guard,
+    interpolate_hsv_shortest,
+)
 from .config import ConfigManager
 from .dsp import render_audio_frame
 from .media_intelligence import MediaSessionSnapshot, extract_artwork_palette, get_smtc_snapshot
@@ -23,6 +33,9 @@ SILENCE_HOLD_SECONDS = 0.8
 DESKTOP_POLL_SECONDS = 0.15
 MEDIA_POLL_SECONDS = 0.75
 APP_POLL_SECONDS = 0.50
+AMBIENT_POLL_SECONDS = 0.15
+BLUETOOTH_ACCENT_RGB: tuple[int, int, int] = (56, 189, 248)
+BLUETOOTH_SECONDARY_RGB: tuple[int, int, int] = (129, 140, 248)
 
 
 @dataclass
@@ -35,11 +48,15 @@ class _LoopState:
     power_ts: float = -10.0
     media_ts: float = -10.0
     app_ts: float = -10.0
+    ambient_ts: float = -10.0
     send_ts: float = -10.0
     last_source: str = "wallpaper"
     last_custom: tuple[int, int, int] | None = None
     last_track_key: tuple[str, str, str, str] | None = None
     app_profile: LightingProfile | None = None
+    ambient_pair: ColorPair | None = None
+    bt_audio_pair: ColorPair | None = None
+    bt_audio_active: bool = False
     media_active: bool = False
     in_audio: bool = False
     paused: bool = False
@@ -48,7 +65,7 @@ class _LoopState:
 
 
 class RGBController(threading.Thread):
-    """Coordinates desktop wallpapers, SMTC media, app profiles, audio, power, and RGB hardware."""
+    """Coordinates wallpapers, SMTC media, app profiles, ambient, audio, power, and RGB."""
 
     def __init__(
         self,
@@ -60,6 +77,7 @@ class RGBController(threading.Thread):
         audio_monitor_factory: Callable[[threading.Event, ConfigManager], object] | None = None,
         smtc_fetcher: Callable[[], MediaSessionSnapshot] | None = None,
         app_monitor: ApplicationMonitor | None = None,
+        ambient_engine: AmbientCaptureEngine | None = None,
     ):
         super().__init__(daemon=True)
         self.cfg = cfg
@@ -80,6 +98,9 @@ class RGBController(threading.Thread):
             app_monitor
             if app_monitor is not None
             else ApplicationMonitor(custom_rules=custom_rules)
+        )
+        self._ambient_engine: AmbientCaptureEngine = (
+            ambient_engine if ambient_engine is not None else AmbientCaptureEngine()
         )
 
         preferred = str(cfg.get("backend"))
@@ -108,9 +129,13 @@ class RGBController(threading.Thread):
         if self.on_visual_change:
             self.on_visual_change(rgb, enabled)
 
-    def _fallback_pair(
+    def _base_source_pair(
         self, source: str, base_rgb: tuple[int, int, int]
     ) -> tuple[tuple[int, int, int], tuple[int, int, int]]:
+        if self._st.media_active and self._media_pair is not None:
+            return self._media_pair
+        if source == "ambient" and self._st.ambient_pair is not None:
+            return self._st.ambient_pair
         if self._st.app_profile is not None and self._app_pair is not None:
             return self._app_pair
         if source == "wallpaper" and self._pair is not None:
@@ -120,9 +145,9 @@ class RGBController(threading.Thread):
     def _effective_pair(
         self, source: str, base_rgb: tuple[int, int, int]
     ) -> tuple[tuple[int, int, int], tuple[int, int, int]]:
-        if self._st.media_active and self._media_pair is not None:
-            return self._media_pair
-        return self._fallback_pair(source, base_rgb)
+        if self._st.bt_audio_active and self._st.bt_audio_pair is not None:
+            return self._st.bt_audio_pair
+        return self._base_source_pair(source, base_rgb)
 
     def _apply_static(
         self,
@@ -199,7 +224,7 @@ class RGBController(threading.Thread):
         self._st.media_active = False
         self._st.last_track_key = None
         self._media_pair = None
-        fb = self._fallback_pair(source, self.active_accent)
+        fb = self._effective_pair(source, self.active_accent)
         self._commit_palette_event("media_paused", fb, now, source, enabled, bright)
 
     def _poll_media_once(self, now: float, source: str, enabled: bool, bright: int) -> None:
@@ -240,13 +265,13 @@ class RGBController(threading.Thread):
                 profile.primary_rgb, profile.secondary_rgb, brightness=eff_bright
             )
             self._app_pair = guarded
-            if not self._st.media_active:
+            if not self._st.media_active and source != "ambient":
                 self._commit_palette_event("app_changed", guarded, now, source, enabled, eff_bright)
             return
 
         self._app_pair = None
-        if not self._st.media_active:
-            fb = self._fallback_pair(source, self.active_accent)
+        if not self._st.media_active and source != "ambient":
+            fb = self._effective_pair(source, self.active_accent)
             self._commit_palette_event("app_changed", fb, now, source, enabled, bright)
 
     def _poll_app(self, now: float, source: str, enabled: bool, bright: int) -> None:
@@ -255,6 +280,49 @@ class RGBController(threading.Thread):
             self._poll_app_once(now, source, enabled, bright)
         except Exception as exc:
             logging.debug("Application intelligence poll skipped (%s); continuing.", exc)
+
+    def _build_ambient_config(self) -> AmbientCaptureConfig:
+        raw_enabled = self.cfg.get("ambient_capture_enabled")
+        enabled_flag = bool(raw_enabled) if raw_enabled is not None else False
+        raw_interval = self.cfg.get("ambient_poll_interval")
+        interval_val = float(raw_interval) if raw_interval is not None else AMBIENT_POLL_SECONDS
+        raw_saver = self.cfg.get("ambient_pause_on_battery_saver")
+        pause_saver = bool(raw_saver) if raw_saver is not None else True
+        raw_min_bat = self.cfg.get("ambient_min_battery_percent")
+        min_bat = int(raw_min_bat) if raw_min_bat is not None else 20
+        return AmbientCaptureConfig(
+            enabled=enabled_flag,
+            poll_interval_s=interval_val,
+            pause_on_battery_saver=pause_saver,
+            min_battery_percent=min_bat,
+        )
+
+    def _poll_ambient_once(self, now: float, source: str, enabled: bool, bright: int) -> None:
+        st = self._st
+        self._ambient_engine.configure(self._build_ambient_config())
+        gate = AmbientGateState(
+            color_source=source,
+            active=enabled,
+            sleeping=st.is_off,
+            suspended=st.paused,
+            battery_saver=False,
+            on_ac=st.on_ac,
+            battery_percent=st.bat_pct,
+            brightness=bright,
+        )
+        pair = self._ambient_engine.poll(now, gate)
+        if pair is None:
+            return
+        st.ambient_pair = pair
+        if not st.media_active:
+            self._commit_palette_event("ambient_changed", pair, now, source, enabled, bright)
+
+    def _poll_ambient(self, now: float, source: str, enabled: bool, bright: int) -> None:
+        """Safely polls opt-in ambient engine without retaining screen frame data."""
+        try:
+            self._poll_ambient_once(now, source, enabled, bright)
+        except Exception as exc:
+            logging.debug("Ambient capture poll skipped (%s); continuing.", exc)
 
     def _resolve_bright(self, base_bright: int) -> int:
         if (
@@ -277,6 +345,9 @@ class RGBController(threading.Thread):
         if now - st.app_ts >= APP_POLL_SECONDS:
             self._poll_app(now, source, enabled, base_bright)
             st.app_ts = now
+        if now - st.ambient_ts >= AMBIENT_POLL_SECONDS:
+            self._poll_ambient(now, source, enabled, base_bright)
+            st.ambient_ts = now
         if now - st.power_ts >= 1.0:
             try:
                 new_ac, new_bat = get_power_status()
@@ -345,7 +416,7 @@ class RGBController(threading.Thread):
         )
         if source_changed:
             st.last_source, st.last_custom, st.in_audio = source, custom_rgb, False
-            if not st.media_active and st.app_profile is None:
+            if not st.media_active and st.app_profile is None and source != "ambient":
                 self._engine.start_transition("manual_color", base_rgb, base_rgb, now=now)
             self._notify_visual(base_rgb, enabled)
             if enabled and not st.is_off:
@@ -404,22 +475,54 @@ class RGBController(threading.Thread):
             route = "Bluetooth" if is_bt else "Local/Loopback"
             logging.info("Audio routing -> device='%s' (%s)", dev_name, route)
 
-        if mode == "off":
+        if mode == "off" or in_audio == self._last_loopback_active:
             return
-        if in_audio != self._last_loopback_active:
-            self._last_loopback_active = in_audio
-            if in_audio:
-                logging.info(
-                    "Loopback audio active -> device='%s' (bluetooth=%s)",
-                    dev_name or "default",
-                    is_bt,
-                )
-            else:
-                logging.info(
-                    "Loopback audio inactive -> device='%s' (bluetooth=%s); pausing pulse.",
-                    dev_name or "default",
-                    is_bt,
-                )
+        self._last_loopback_active = in_audio
+        if in_audio:
+            logging.info(
+                "Loopback audio active -> device='%s' (bluetooth=%s)",
+                dev_name or "default",
+                is_bt,
+            )
+        else:
+            logging.info(
+                "Loopback audio inactive -> device='%s' (bluetooth=%s); pausing pulse.",
+                dev_name or "default",
+                is_bt,
+            )
+
+    def _sync_bluetooth_audio_state(
+        self,
+        now: float,
+        audio,
+        in_audio: bool,
+        source: str,
+        base_rgb: tuple[int, int, int],
+        bright: int,
+    ) -> None:
+        is_bt = bool(getattr(audio, "is_bluetooth_device", False))
+        should_be_active = bool(in_audio and is_bt)
+        st = self._st
+        if not should_be_active:
+            if st.bt_audio_active:
+                st.bt_audio_active = False
+                st.bt_audio_pair = None
+                fallback = self._base_source_pair(source, base_rgb)
+                self._engine.start_transition("bluetooth_audio", fallback[0], fallback[1], now=now)
+                self._notify_visual(fallback[0], bool(self.cfg.get("enabled")))
+            return
+
+        underlying_p, underlying_s = self._base_source_pair(source, base_rgb)
+        blended_p = interpolate_hsv_shortest(underlying_p, BLUETOOTH_ACCENT_RGB, 0.45)
+        blended_s = interpolate_hsv_shortest(underlying_s, BLUETOOTH_SECONDARY_RGB, 0.45)
+        guarded_pair = apply_contrast_guard(blended_p, blended_s, brightness=bright)
+        if not st.bt_audio_active or guarded_pair != st.bt_audio_pair:
+            st.bt_audio_active = True
+            st.bt_audio_pair = guarded_pair
+            self._engine.start_transition(
+                "bluetooth_audio", guarded_pair[0], guarded_pair[1], now=now
+            )
+            self._notify_visual(guarded_pair[0], bool(self.cfg.get("enabled")))
 
     def _read_audio_state(self, audio, now: float, mode: str, adaptive: bool):
         with audio.lock:
@@ -440,9 +543,33 @@ class RGBController(threading.Thread):
     ) -> None:
         self._st.in_audio = True
         if now - self._st.send_ts >= (1.0 / TARGET_FPS):
-            min_glow = float(self.cfg.get("min_pulse_brightness"))
+            base_glow = float(self.cfg.get("min_pulse_brightness"))
+            eff_glow = max(base_glow, 0.16) if self._st.bt_audio_active else base_glow
+            min_glow = max(0.0, min(0.85, eff_glow))
             render_audio_frame(self.backend, palette_pair, audio_mode, smooth, min_glow, tempo, now)
             self._st.send_ts = now
+
+    def _apply_non_pulse_output(
+        self,
+        now: float,
+        transitioning: bool,
+        palette_pair: tuple[tuple[int, int, int], tuple[int, int, int]],
+        source: str,
+        base_rgb: tuple[int, int, int],
+        bright: int,
+    ) -> None:
+        st = self._st
+        force = st.in_audio or transitioning
+        st.in_audio = False
+        if force and (now - st.send_ts >= (1.0 / TARGET_FPS) or transitioning):
+            self._apply_static(
+                source,
+                base_rgb,
+                bright=(bright if force else None),
+                force=force,
+                pair_override=palette_pair,
+            )
+            st.send_ts = now
 
     def _update_output(
         self,
@@ -459,21 +586,13 @@ class RGBController(threading.Thread):
         try:
             transitioning = self._engine.is_transitioning
             palette_pair = self._engine.update(now)
-            if in_audio and (source == "wallpaper" or st.media_active):
+            can_pulse = in_audio and (
+                source == "wallpaper" or st.media_active or st.bt_audio_active
+            )
+            if can_pulse:
                 self._emit_pulse_frame(now, palette_pair, audio_mode, smooth, tempo)
                 return
-
-            force = st.in_audio or transitioning
-            st.in_audio = False
-            if force and (now - st.send_ts >= (1.0 / TARGET_FPS) or transitioning):
-                self._apply_static(
-                    source,
-                    base_rgb,
-                    bright=(bright if force else None),
-                    force=force,
-                    pair_override=palette_pair,
-                )
-                st.send_ts = now
+            self._apply_non_pulse_output(now, transitioning, palette_pair, source, base_rgb, bright)
         except Exception as exc:
             logging.warning("Hardware output update failed (%s); continuing.", exc)
 
@@ -493,6 +612,7 @@ class RGBController(threading.Thread):
         audio_mode = str(self.cfg.get("audio_mode"))
         adaptive = bool(self.cfg.get("adaptive_tempo"))
         in_audio, smooth, tempo, mood = self._read_audio_state(audio, now, audio_mode, adaptive)
+        self._sync_bluetooth_audio_state(now, audio, in_audio, source, base_rgb, bright)
         self._sync_brightness(bright, in_audio, source, base_rgb)
         if self._handle_sleep(in_audio, source, base_rgb, bright):
             return 0.05
