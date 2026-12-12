@@ -1,5 +1,7 @@
 # Universal RGB Sync (Windows 11)
 
+[![CI](https://github.com/suryavellingiri18-tech/universal-rgb-sync/actions/workflows/ci.yml/badge.svg)](https://github.com/suryavellingiri18-tech/universal-rgb-sync/actions/workflows/ci.yml)
+
 A lightweight, modular Windows 11 keyboard backlight controller that synchronizes RGB lighting with per-virtual-desktop wallpapers, real-time system audio, and AC/battery power states.
 
 ## Features
