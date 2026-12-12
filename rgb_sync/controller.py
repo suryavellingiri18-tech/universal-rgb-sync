@@ -106,16 +106,21 @@ class RGBController(threading.Thread):
         if self.on_visual_change:
             self.on_visual_change(rgb, enabled)
 
-    def _effective_pair(
+    def _fallback_pair(
         self, source: str, base_rgb: tuple[int, int, int]
     ) -> tuple[tuple[int, int, int], tuple[int, int, int]]:
-        if self._st.media_active and self._media_pair is not None:
-            return self._media_pair
         if self._st.app_profile is not None and self._app_pair is not None:
             return self._app_pair
         if source == "wallpaper" and self._pair is not None:
             return self._pair
         return (base_rgb, base_rgb)
+
+    def _effective_pair(
+        self, source: str, base_rgb: tuple[int, int, int]
+    ) -> tuple[tuple[int, int, int], tuple[int, int, int]]:
+        if self._st.media_active and self._media_pair is not None:
+            return self._media_pair
+        return self._fallback_pair(source, base_rgb)
 
     def _apply_static(
         self,
@@ -137,6 +142,20 @@ class RGBController(threading.Thread):
             return
         self.backend.set_color(*active_pair[0], force=force)
 
+    def _commit_palette_event(
+        self,
+        event: str,
+        pair: tuple[tuple[int, int, int], tuple[int, int, int]],
+        now: float,
+        source: str,
+        enabled: bool,
+        bright: int,
+    ) -> None:
+        self._engine.start_transition(event, pair[0], pair[1], now=now)
+        self._notify_visual(pair[0], enabled)
+        if enabled and not self._st.is_off:
+            self._apply_static(source, pair[0], bright=bright, force=True, pair_override=pair)
+
     def _poll_desktop_once(self, now: float, source: str, enabled: bool, bright: int) -> None:
         name, path = get_active_desktop_wallpaper()
         if not path.exists():
@@ -155,10 +174,9 @@ class RGBController(threading.Thread):
             return
 
         if not self._st.media_active and self._st.app_profile is None:
-            self._engine.start_transition("wallpaper_changed", primary, secondary, now=now)
-        self._notify_visual(primary, enabled)
-        if enabled and not self._st.is_off:
-            self._apply_static("wallpaper", primary, bright=bright, force=True)
+            self._commit_palette_event(
+                "wallpaper_changed", (primary, secondary), now, source, enabled, bright
+            )
             logging.info(
                 "Desktop switched -> [%s] Primary=RGB%s, Secondary=RGB%s",
                 name,
@@ -173,49 +191,33 @@ class RGBController(threading.Thread):
         except Exception as exc:
             logging.warning("Wallpaper poll failed (%s); keeping previous palette.", exc)
 
+    def _handle_media_stopped(self, now: float, source: str, enabled: bool, bright: int) -> None:
+        if not self._st.media_active:
+            return
+        self._st.media_active = False
+        self._st.last_track_key = None
+        self._media_pair = None
+        fb = self._fallback_pair(source, self.active_accent)
+        self._commit_palette_event("media_paused", fb, now, source, enabled, bright)
+
     def _poll_media_once(self, now: float, source: str, enabled: bool, bright: int) -> None:
         snap = self._smtc_fetcher()
-        st = self._st
         if not snap.is_playing:
-            if st.media_active:
-                st.media_active = False
-                st.last_track_key = None
-                self._media_pair = None
-                fallback_pair = (
-                    self._app_pair
-                    if (st.app_profile is not None and self._app_pair is not None)
-                    else (
-                        self._pair
-                        if (source == "wallpaper" and self._pair is not None)
-                        else (self.active_accent, self.active_accent)
-                    )
-                )
-                self._engine.start_transition(
-                    "media_paused", fallback_pair[0], fallback_pair[1], now=now
-                )
-                if enabled and not st.is_off:
-                    self._apply_static(
-                        source,
-                        fallback_pair[0],
-                        bright=bright,
-                        force=True,
-                        pair_override=fallback_pair,
-                    )
+            self._handle_media_stopped(now, source, enabled, bright)
             return
 
         track_key = (snap.app_id, snap.title, snap.artist, snap.album)
-        if not st.media_active or track_key != st.last_track_key or self._media_pair is None:
+        if (
+            not self._st.media_active
+            or track_key != self._st.last_track_key
+            or self._media_pair is None
+        ):
             art_p, art_s, _art_amb = extract_artwork_palette(snap.artwork_bytes)
-            guarded_p, guarded_s = apply_contrast_guard(art_p, art_s, brightness=bright)
-            st.media_active = True
-            st.last_track_key = track_key
-            self._media_pair = (guarded_p, guarded_s)
-            self._engine.start_transition("music_changed", guarded_p, guarded_s, now=now)
-            self._notify_visual(guarded_p, enabled)
-            if enabled and not st.is_off:
-                self._apply_static(
-                    source, guarded_p, bright=bright, force=True, pair_override=self._media_pair
-                )
+            guarded = apply_contrast_guard(art_p, art_s, brightness=bright)
+            self._st.media_active = True
+            self._st.last_track_key = track_key
+            self._media_pair = guarded
+            self._commit_palette_event("music_changed", guarded, now, source, enabled, bright)
 
     def _poll_media(self, now: float, source: str, enabled: bool, bright: int) -> None:
         """Safely polls SMTC playback/artwork without interrupting controller stability."""
@@ -229,42 +231,21 @@ class RGBController(threading.Thread):
         if not changed:
             return
 
-        st = self._st
-        st.app_profile = profile
+        self._st.app_profile = profile
         if profile is not None:
             eff_bright = profile.brightness if profile.brightness is not None else bright
-            gp, gs = apply_contrast_guard(
+            guarded = apply_contrast_guard(
                 profile.primary_rgb, profile.secondary_rgb, brightness=eff_bright
             )
-            self._app_pair = (gp, gs)
-            if not st.media_active:
-                self._engine.start_transition("app_changed", gp, gs, now=now)
-                self._notify_visual(gp, enabled)
-                if enabled and not st.is_off:
-                    self._apply_static(
-                        source, gp, bright=eff_bright, force=True, pair_override=self._app_pair
-                    )
+            self._app_pair = guarded
+            if not self._st.media_active:
+                self._commit_palette_event("app_changed", guarded, now, source, enabled, eff_bright)
             return
 
         self._app_pair = None
-        if not st.media_active:
-            fallback_pair = (
-                self._pair
-                if (source == "wallpaper" and self._pair is not None)
-                else (self.active_accent, self.active_accent)
-            )
-            self._engine.start_transition(
-                "app_changed", fallback_pair[0], fallback_pair[1], now=now
-            )
-            self._notify_visual(fallback_pair[0], enabled)
-            if enabled and not st.is_off:
-                self._apply_static(
-                    source,
-                    fallback_pair[0],
-                    bright=bright,
-                    force=True,
-                    pair_override=fallback_pair,
-                )
+        if not self._st.media_active:
+            fb = self._fallback_pair(source, self.active_accent)
+            self._commit_palette_event("app_changed", fb, now, source, enabled, bright)
 
     def _poll_app(self, now: float, source: str, enabled: bool, bright: int) -> None:
         """Safely polls foreground application profiles without coupling Win32 into controller."""
@@ -326,25 +307,14 @@ class RGBController(threading.Thread):
             logging.warning("Backend switch to '%s' failed: %s", desired, exc)
         self.active_backend_pref = desired
 
-    def _sync_source_and_pause(
+    def _sync_pause_state(
         self,
-        now: float,
         enabled: bool,
         source: str,
-        custom_rgb: tuple[int, int, int],
         base_rgb: tuple[int, int, int],
         bright: int,
     ) -> bool:
-        """Handles color-source switches and tray Pause/Resume toggles."""
         st = self._st
-        if source != st.last_source or (source == "custom" and custom_rgb != st.last_custom):
-            st.last_source, st.last_custom, st.in_audio = source, custom_rgb, False
-            if not st.media_active and st.app_profile is None:
-                self._engine.start_transition("manual_color", base_rgb, base_rgb, now=now)
-            self._notify_visual(base_rgb, enabled)
-            if enabled and not st.is_off:
-                self._apply_static(source, base_rgb, bright=bright, force=True)
-
         if not enabled:
             self.status_text = f"Paused | {self.backend.id.upper()}"
             if not st.paused:
@@ -356,6 +326,29 @@ class RGBController(threading.Thread):
             st.paused = False
             self._apply_static(source, base_rgb, bright=bright, force=True)
         return True
+
+    def _sync_source_and_pause(
+        self,
+        now: float,
+        enabled: bool,
+        source: str,
+        custom_rgb: tuple[int, int, int],
+        base_rgb: tuple[int, int, int],
+        bright: int,
+    ) -> bool:
+        """Handles color-source switches and tray Pause/Resume toggles."""
+        st = self._st
+        source_changed = source != st.last_source or (
+            source == "custom" and custom_rgb != st.last_custom
+        )
+        if source_changed:
+            st.last_source, st.last_custom, st.in_audio = source, custom_rgb, False
+            if not st.media_active and st.app_profile is None:
+                self._engine.start_transition("manual_color", base_rgb, base_rgb, now=now)
+            self._notify_visual(base_rgb, enabled)
+            if enabled and not st.is_off:
+                self._apply_static(source, base_rgb, bright=bright, force=True)
+        return self._sync_pause_state(enabled, source, base_rgb, bright)
 
     def _sync_brightness(
         self, bright: int, in_audio: bool, source: str, base_rgb: tuple[int, int, int]
@@ -410,6 +403,20 @@ class RGBController(threading.Thread):
         in_audio = (mode != "off") and ((now - last_audio) < SILENCE_HOLD_SECONDS)
         return (in_audio, smooth, tempo, mood)
 
+    def _emit_pulse_frame(
+        self,
+        now: float,
+        palette_pair: tuple[tuple[int, int, int], tuple[int, int, int]],
+        audio_mode: str,
+        smooth,
+        tempo: float | None,
+    ) -> None:
+        self._st.in_audio = True
+        if now - self._st.send_ts >= (1.0 / TARGET_FPS):
+            min_glow = float(self.cfg.get("min_pulse_brightness"))
+            render_audio_frame(self.backend, palette_pair, audio_mode, smooth, min_glow, tempo, now)
+            self._st.send_ts = now
+
     def _update_output(
         self,
         now: float,
@@ -425,15 +432,8 @@ class RGBController(threading.Thread):
         try:
             transitioning = self._engine.is_transitioning
             palette_pair = self._engine.update(now)
-            can_pulse = in_audio and (source == "wallpaper" or st.media_active)
-            if can_pulse:
-                st.in_audio = True
-                if now - st.send_ts >= (1.0 / TARGET_FPS):
-                    min_glow = float(self.cfg.get("min_pulse_brightness"))
-                    render_audio_frame(
-                        self.backend, palette_pair, audio_mode, smooth, min_glow, tempo, now
-                    )
-                    st.send_ts = now
+            if in_audio and (source == "wallpaper" or st.media_active):
+                self._emit_pulse_frame(now, palette_pair, audio_mode, smooth, tempo)
                 return
 
             force = st.in_audio or transitioning
@@ -442,7 +442,7 @@ class RGBController(threading.Thread):
                 self._apply_static(
                     source,
                     base_rgb,
-                    bright=(bright if st.in_audio else None),
+                    bright=(bright if force else None),
                     force=force,
                     pair_override=palette_pair,
                 )

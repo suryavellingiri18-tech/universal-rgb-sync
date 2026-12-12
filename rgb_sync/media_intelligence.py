@@ -187,6 +187,18 @@ async def _read_thumbnail_bytes(thumbnail_ref) -> bytes | None:
     return bytes(buf)
 
 
+async def _read_session_properties(session) -> tuple[str, str, str, bytes | None]:
+    props = await session.try_get_media_properties_async()
+    if props is None:
+        return ("", "", "", None)
+    title = str(getattr(props, "title", "") or "")
+    artist = str(getattr(props, "artist", "") or "")
+    album = str(getattr(props, "album_title", "") or "")
+    thumb = getattr(props, "thumbnail", None)
+    artwork = await _read_thumbnail_bytes(thumb) if thumb is not None else None
+    return (title, artist, album, artwork)
+
+
 async def _fetch_smtc_snapshot_async() -> MediaSessionSnapshot:
     if not HAS_WINRT_SMTC or _SMTCManager is None:
         return MediaSessionSnapshot()
@@ -201,20 +213,9 @@ async def _fetch_smtc_snapshot_async() -> MediaSessionSnapshot:
     status = getattr(info, "playback_status", None) if info is not None else None
     is_playing = bool(_SMTCStatus is not None and status == _SMTCStatus.PLAYING)
 
-    title = ""
-    artist = ""
-    album = ""
-    artwork_bytes: bytes | None = None
-
+    title, artist, album, artwork_bytes = ("", "", "", None)
     try:
-        props = await session.try_get_media_properties_async()
-        if props is not None:
-            title = str(getattr(props, "title", "") or "")
-            artist = str(getattr(props, "artist", "") or "")
-            album = str(getattr(props, "album_title", "") or "")
-            thumb = getattr(props, "thumbnail", None)
-            if thumb is not None:
-                artwork_bytes = await _read_thumbnail_bytes(thumb)
+        title, artist, album, artwork_bytes = await _read_session_properties(session)
     except Exception as exc:
         logging.debug("SMTC media properties unavailable (%s); keeping partial metadata.", exc)
 

@@ -172,7 +172,7 @@ class ColourTransitionEngine:
         return self._current_pair
 
     def update(self, now: float) -> tuple[RGB, RGB]:
-        """Advances active transition to timestamp `now` and returns current (primary, secondary)."""
+        """Advances active transition to `now` and returns (primary, secondary)."""
         tr = self._transition
         if tr is None:
             return self._current_pair
