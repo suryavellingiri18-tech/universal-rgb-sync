@@ -491,6 +491,36 @@ class RGBController(threading.Thread):
                 is_bt,
             )
 
+    @staticmethod
+    def _parse_bt_rgb(raw_val, default_rgb: tuple[int, int, int]) -> tuple[int, int, int]:
+        if isinstance(raw_val, (list, tuple)) and len(raw_val) == 3:
+            try:
+                return tuple(max(0, min(255, int(c))) for c in raw_val)  # type: ignore[return-value]
+            except (TypeError, ValueError):
+                return default_rgb
+        return default_rgb
+
+    def _bluetooth_palette_pair(
+        self, source: str, base_rgb: tuple[int, int, int], bright: int
+    ) -> tuple[tuple[int, int, int], tuple[int, int, int]]:
+        underlying_p, underlying_s = self._base_source_pair(source, base_rgb)
+        acc_p = self._parse_bt_rgb(self.cfg.get("bluetooth_accent_rgb"), BLUETOOTH_ACCENT_RGB)
+        acc_s = self._parse_bt_rgb(self.cfg.get("bluetooth_secondary_rgb"), BLUETOOTH_SECONDARY_RGB)
+        blended_p = interpolate_hsv_shortest(underlying_p, acc_p, 0.45)
+        blended_s = interpolate_hsv_shortest(underlying_s, acc_s, 0.45)
+        return apply_contrast_guard(blended_p, blended_s, brightness=bright)
+
+    def _effective_min_glow(self) -> float:
+        base_glow = float(self.cfg.get("min_pulse_brightness"))
+        if not self._st.bt_audio_active:
+            return max(0.0, min(0.85, base_glow))
+        raw_bt_glow = self.cfg.get("bluetooth_min_pulse_glow")
+        try:
+            bt_glow = float(raw_bt_glow) if raw_bt_glow is not None else 0.16
+        except (TypeError, ValueError):
+            bt_glow = 0.16
+        return max(0.0, min(0.85, max(base_glow, bt_glow)))
+
     def _sync_bluetooth_audio_state(
         self,
         now: float,
@@ -512,10 +542,7 @@ class RGBController(threading.Thread):
                 self._notify_visual(fallback[0], bool(self.cfg.get("enabled")))
             return
 
-        underlying_p, underlying_s = self._base_source_pair(source, base_rgb)
-        blended_p = interpolate_hsv_shortest(underlying_p, BLUETOOTH_ACCENT_RGB, 0.45)
-        blended_s = interpolate_hsv_shortest(underlying_s, BLUETOOTH_SECONDARY_RGB, 0.45)
-        guarded_pair = apply_contrast_guard(blended_p, blended_s, brightness=bright)
+        guarded_pair = self._bluetooth_palette_pair(source, base_rgb, bright)
         if not st.bt_audio_active or guarded_pair != st.bt_audio_pair:
             st.bt_audio_active = True
             st.bt_audio_pair = guarded_pair
@@ -543,9 +570,7 @@ class RGBController(threading.Thread):
     ) -> None:
         self._st.in_audio = True
         if now - self._st.send_ts >= (1.0 / TARGET_FPS):
-            base_glow = float(self.cfg.get("min_pulse_brightness"))
-            eff_glow = max(base_glow, 0.16) if self._st.bt_audio_active else base_glow
-            min_glow = max(0.0, min(0.85, eff_glow))
+            min_glow = self._effective_min_glow()
             render_audio_frame(self.backend, palette_pair, audio_mode, smooth, min_glow, tempo, now)
             self._st.send_ts = now
 

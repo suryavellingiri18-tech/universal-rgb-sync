@@ -1,3 +1,4 @@
+from rgb_sync.power import get_effective_brightness
 from pathlib import Path
 import tempfile
 import threading
@@ -327,6 +328,36 @@ class TestControllerStateMachine(unittest.TestCase):
             clock.advance(1.0)
             ctrl._tick(clock(), mon)
             self.assertEqual(len(backend.color_calls), calls_settled)
+
+    def test_custom_bluetooth_accent_and_glow_settings(self) -> None:
+        cfg = self._make_cfg(
+            {
+                "backend": "fake",
+                "color_source": "custom",
+                "custom_color": [200, 40, 40],
+                "audio_mode": "duotone",
+                "bluetooth_accent_rgb": [250, 120, 20],
+                "bluetooth_secondary_rgb": [180, 50, 220],
+                "bluetooth_min_pulse_glow": 0.42,
+            }
+        )
+        backend = _FakeBackend()
+        clock = _FakeClock(start=950.0)
+        stop = threading.Event()
+        mon = _FakeAudioMonitor(stop, cfg)
+        mon.active_device_name = "Headphones (MS-22) [Loopback]"
+        mon.is_bluetooth_device = True
+        mon.set_active(ts=949.9, mood="Energetic")
+        mon.smooth = np.array([0.6, 0.4, 0.3], dtype=np.float32)
+
+        with patch("rgb_sync.controller.get_power_status", return_value=(True, 100)):
+            ctrl = RGBController(cfg, stop, backend=backend, clock=clock, app_monitor=None)
+            ctrl._tick(clock(), mon)
+            self.assertTrue(ctrl._st.bt_audio_active)
+            self.assertAlmostEqual(ctrl._effective_min_glow(), 0.42, places=2)
+            eff_bright = ctrl._resolve_bright(get_effective_brightness(cfg, True))
+            expected_pair = ctrl._bluetooth_palette_pair("custom", (200, 40, 40), eff_bright)
+            self.assertEqual(ctrl._st.bt_audio_pair, expected_pair)
 
 
 if __name__ == "__main__":
