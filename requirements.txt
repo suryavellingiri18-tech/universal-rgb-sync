@@ -1,0 +1,13 @@
+# Core requirements (all laptops)
+numpy
+pillow
+pyaudiowpatch
+pystray
+
+# Optional backend: Windows 11 Dynamic Lighting (LampArray)
+winrt-Windows.Devices.Lights
+winrt-Windows.Devices.Enumeration
+winrt-Windows.UI
+
+# Optional backend: OpenRGB Local SDK (127.0.0.1:6742)
+openrgb-python

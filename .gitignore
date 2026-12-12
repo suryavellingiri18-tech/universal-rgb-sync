@@ -1,0 +1,7 @@
+*.log
+config.json
+__pycache__/
+*.py[cod]
+.venv/
+.ruff_cache/
+.pytest_cache/
