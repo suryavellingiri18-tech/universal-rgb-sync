@@ -1,211 +1,103 @@
-```{=html}
-<p align="center">
-```
-`<img src="assets/banner.png" alt="Universal RGB Sync — adaptive keyboard lighting for Windows" width="100%" />`{=html}
-```{=html}
-</p>
-```
-```{=html}
-<h1 align="center">
-```
-Universal RGB Sync
-```{=html}
-</h1>
-```
-```{=html}
-<p align="center">
-```
-`<strong>`{=html}System Intelligence. Synchronized
-Lighting.`</strong>`{=html}
-```{=html}
-</p>
-```
-```{=html}
-<p align="center">
-```
-`<a href="https://github.com/suryavellingiri18-tech/universal-rgb-sync/actions/workflows/ci.yml">`{=html}
-`<img alt="CI" src="https://github.com/suryavellingiri18-tech/universal-rgb-sync/actions/workflows/ci.yml/badge.svg" />`{=html}
-`</a>`{=html}
-`<img alt="Python 3.11+" src="https://img.shields.io/badge/python-3.11%2B-blue" />`{=html}
-`<img alt="Windows 11" src="https://img.shields.io/badge/platform-Windows%2011-informational" />`{=html}
-`<img alt="MIT License" src="https://img.shields.io/badge/license-MIT-green" />`{=html}
-```{=html}
-</p>
-```
-Universal RGB Sync is a modular Windows 11 keyboard-lighting controller
-that adapts RGB backlighting to desktop wallpaper colors, system audio,
-media artwork, foreground applications, and power state.
+<div align="center">
 
-It combines color selection, audio-reactive effects, power-aware
-behavior, and hardware-specific backends in one local application.
+<img src="assets/banner.png" alt="Universal RGB Sync banner" width="100%">
 
-------------------------------------------------------------------------
+# Universal RGB Sync
 
-## At a glance
+**Adaptive keyboard lighting for Windows.**
+Wallpaper colour. System audio. Media artwork. Application context. Power state.
 
--   **Wallpaper-aware colors** --- reads the active Windows Virtual
-    Desktop wallpaper from the registry and extracts vivid primary and
-    secondary colors.
--   **Audio-reactive lighting** --- captures system output through
-    WASAPI loopback, analyzes FFT frequency bands, and uses tempo
-    estimation to adapt lighting response.
--   **Media-aware palettes** --- reads Windows media-session information
-    and can derive a palette from available album artwork.
--   **Application profiles** --- recognizes configured foreground
-    applications and applies context-specific lighting profiles.
--   **Power-aware behavior** --- adjusts brightness for AC or battery
-    operation and can turn lighting off according to inactivity and
-    low-battery rules.
--   **Hardware abstraction** --- supports multiple keyboard-lighting
-    backends through a common controller.
--   **System tray controls** --- provides lighting modes, brightness
-    settings, backend selection, and a native Windows color picker.
+[![CI](https://github.com/suryavellingiri18-tech/universal-rgb-sync/actions/workflows/ci.yml/badge.svg)](https://github.com/suryavellingiri18-tech/universal-rgb-sync/actions/workflows/ci.yml)
+![Python](https://img.shields.io/badge/Python-3.11%2B-3776AB?logo=python&logoColor=white)
+![Windows](https://img.shields.io/badge/Platform-Windows%2011-0078D4?logo=windows&logoColor=white)
+![License](https://img.shields.io/badge/License-MIT-lightgrey)
 
-## How it works
+</div>
 
-``` mermaid
+---
+
+## Overview
+
+Universal RGB Sync is a modular Windows application that synchronizes compatible keyboard lighting with the activity and visual character of your desktop.
+
+It combines multiple intelligence sources — wallpaper colours, system audio, media artwork, foreground applications and power state — with a hardware-backend layer that translates the resulting lighting state to supported devices.
+
+The application runs locally. Optional screen-ambient sampling is disabled by default.
+
+## Features
+
+| Capability | What it does |
+|---|---|
+| **Wallpaper colours** | Reads the active Windows Virtual Desktop wallpaper through the registry, with a fallback to the default transcoded wallpaper, then extracts a vivid colour palette. |
+| **Audio-reactive lighting** | Captures system output through WASAPI loopback and analyses low, mid and high frequency bands using FFT processing. |
+| **Tempo adaptation** | Uses spectral-change and tempo analysis to classify the response as `Energetic`, `Balanced` or `Soothing`, adapting smoothing and pulse behaviour. |
+| **Audio endpoint selection** | Supports automatic default-output selection and a manual endpoint preference. Likely Bluetooth endpoints are identified using device-name markers. |
+| **Media artwork** | Reads Windows System Media Transport Controls (SMTC) session information and derives a perceptually separated palette from available artwork. |
+| **Application profiles** | Includes default profiles for Blender, VS Code, Photoshop and Adobe Premiere Pro. Custom application rules can override defaults through configuration. |
+| **Power awareness** | Adjusts brightness for AC or battery operation and supports inactivity and low-battery shutoff rules. |
+| **System tray controls** | Exposes lighting modes, custom colours, brightness, sleep thresholds, minimum glow and backend selection. |
+| **Optional ambient sampling** | Screen-colour sampling is opt-in and disabled by default. Frames are processed in memory and are not intentionally saved. |
+
+## Architecture
+
+The controller combines independent sources of system context and sends the resulting state through the colour-transition engine to the selected hardware backend.
+
+```mermaid
 flowchart TD
-    A[Windows Virtual Desktop Wallpaper] --> P[Color Sources]
-    B[Media Session and Artwork] --> P
-    C[Foreground Application Profile] --> P
-    D[Optional Ambient Sampling] --> P
+    A["Windows wallpaper"] --> P["Colour sources"]
+    B["Media session and artwork"] --> P
+    C["Foreground application"] --> P
+    D["Optional ambient sampling"] --> P
 
-    E[WASAPI Loopback] --> F[FFT Frequency Bands]
-    F --> G[Tempo and Audio Activity]
+    E["WASAPI loopback"] --> F["FFT frequency bands"]
+    F --> G["Tempo and audio activity"]
 
-    H[AC / Battery / Idle State] --> I[Brightness and Sleep Policy]
+    H["AC / battery / idle state"] --> I["Brightness and sleep policy"]
 
-    P --> J[RGB Controller]
+    P --> J["RGB controller"]
     G --> J
     I --> J
-    J --> K[Color Transition Engine]
-    K --> L[Hardware Backend]
-    L --> M[Keyboard Lighting]
+    J --> K["Colour transition engine"]
+    K --> L["Hardware backend"]
+    L --> M["Keyboard lighting"]
 ```
 
-The controller coordinates color sources, audio activity, power policy,
-and hardware output. Audio endpoint changes are handled independently
-from the selected color source.
+Audio endpoint handling is independent of the selected colour source.
 
-## Feature details
+## Hardware support
 
-  -----------------------------------------------------------------------
-  Area                                Behavior
-  ----------------------------------- -----------------------------------
-  **Virtual Desktop wallpaper**       Resolves the active Windows 11
-                                      Virtual Desktop wallpaper through
-                                      the registry, with a fallback to
-                                      the default transcoded wallpaper.
-                                      Extracts vivid color clusters for
-                                      the lighting palette.
+The project uses a common backend interface. Availability depends on the exact laptop model, embedded controller, firmware, drivers and device implementation. The model families below are representative targets, not guarantees of compatibility.
 
-  **Audio analysis**                  Uses Windows WASAPI loopback
-                                      through `pyaudiowpatch`; analyzes
-                                      low, mid, and high frequency bands
-                                      using FFT processing.
+| Backend | Target interface / hardware | Lighting scope |
+|---|---|---|
+| `clevo` | Selected Clevo-based systems, including some Acer ALG, Gigabyte G5 and XMG models using the InsydeDCHU interface | Single-zone |
+| `asus` | Compatible ASUS TUF / ROG systems using ATKACPI and Aura USB HID interfaces | Single-zone |
+| `lenovo` | Compatible Lenovo Legion / LOQ systems using the supported native HID interface | Four-zone gradient |
+| `lamparray` | Compatible Windows Dynamic Lighting devices through the Windows LampArray API | Device-dependent |
+| `openrgb` | Devices exposed by a running local OpenRGB SDK server at `127.0.0.1:6742` | Device-dependent |
 
-  **Tempo adaptation**                Uses spectral-change/tempo analysis
-                                      to classify the current response as
-                                      `Energetic`, `Balanced`, or
-                                      `Soothing`, and adapts smoothing
-                                      and pulse behavior.
-
-  **Audio endpoints**                 Supports automatic default-output
-                                      selection and a manual endpoint
-                                      preference. Likely Bluetooth
-                                      endpoints are identified from their
-                                      device names.
-
-  **Media intelligence**              Reads Windows System Media
-                                      Transport Controls (SMTC) session
-                                      state and extracts a perceptually
-                                      separated palette from available
-                                      artwork.
-
-  **Application intelligence**        Includes default profiles for
-                                      Blender, VS Code, Photoshop, and
-                                      Adobe Premiere Pro. Custom
-                                      application rules can override
-                                      defaults through configuration.
-
-  **Ambient sampling**                Optional screen-color sampling is
-                                      disabled by default. Sampling is
-                                      gated by configuration and
-                                      power/activity conditions; frames
-                                      are processed in memory and are not
-                                      intentionally saved.
-
-  **Power management**                Supports AC/battery brightness
-                                      behavior, inactivity shutoff, and
-                                      low-battery shutoff.
-
-  **Tray interface**                  Exposes lighting modes, custom
-                                      color selection, brightness, sleep
-                                      thresholds, minimum glow, and
-                                      hardware backend selection.
-  -----------------------------------------------------------------------
-
-## Hardware backends
-
-  -----------------------------------------------------------------------
-  Backend                 Target hardware /       Lighting scope
-                          interface
-  ----------------------- ----------------------- -----------------------
-  `clevo`                 Selected Clevo-based    Single-zone
-                          systems, including some
-                          Acer ALG, Gigabyte G5,
-                          and XMG models;
-                          InsydeDCHU interface
-
-  `asus`                  Compatible ASUS TUF /   Single-zone
-                          ROG systems using
-                          ATKACPI and Aura USB
-                          HID interfaces
-
-  `lenovo`                Compatible Lenovo       Four-zone gradient
-                          Legion / LOQ systems
-                          using the supported
-                          native HID interface
-
-  `lamparray`             Compatible Windows      Multi-zone / per-key,
-                          Dynamic Lighting        device-dependent
-                          devices through the
-                          Windows LampArray API
-
-  `openrgb`               Devices exposed by a    Multi-zone / per-key,
-                          running local OpenRGB   device-dependent
-                          SDK server at
-                          `127.0.0.1:6742`
-  -----------------------------------------------------------------------
-
-> **Compatibility note:** Backend availability depends on the exact
-> laptop model, embedded controller, firmware, drivers, and device
-> implementation. The model families above are representative targets,
-> not guarantees that every configuration is supported.
-
-### Check hardware compatibility
+### Check compatibility
 
 Run the read-only backend probe:
 
-``` powershell
+```powershell
 python main.py --probe
 ```
 
-The probe reports which backends are available on the current machine.
-It does not write lighting state to the hardware.
+It reports which backends are available on the current machine. The probe does not write lighting state to the hardware.
 
 ## Installation
 
 ### Requirements
 
--   Windows 11
--   Python 3.11 or newer
--   A compatible keyboard-lighting controller and any required vendor
-    drivers
+- Windows 11
+- Python 3.11 or newer
+- A compatible keyboard-lighting controller
+- Any required vendor drivers or optional backend services
 
-### Clone and install
+### Install from source
 
-``` powershell
+```powershell
 git clone https://github.com/suryavellingiri18-tech/universal-rgb-sync.git
 cd universal-rgb-sync
 
@@ -218,106 +110,73 @@ pip install -r requirements.txt
 python main.py
 ```
 
-Some backends are optional and require their corresponding Python
-packages, Windows APIs, services, or device drivers. The backend probe
-helps identify what is available.
+Some backends require additional Python packages, Windows APIs, services or device drivers. Use the compatibility probe to identify the backends available on your system.
 
 ## Configuration
 
-Settings are stored locally in `config.json`. The file is created at
-runtime and is excluded from Git.
+Settings are stored locally in `config.json`. The file is created at runtime and is excluded from Git.
 
-The system tray provides access to common settings, including:
+Common settings are available through the system tray:
 
--   Enable or disable dynamic RGB synchronization.
--   Choose wallpaper-driven or custom static color.
--   Select audio response modes: `duotone`, `analogous`, `pulse`,
-    `spectrum`, or `off`.
--   Enable or disable adaptive tempo behavior.
--   Adjust brightness and minimum pulse glow.
--   Configure inactivity and low-battery shutoff thresholds.
--   Select automatic or manual audio endpoint behavior where configured.
--   Choose the hardware backend or use automatic detection.
+- Enable or disable dynamic RGB synchronization.
+- Choose wallpaper-driven or custom static colour.
+- Select audio response modes: `duotone`, `analogous`, `pulse`, `spectrum` or `off`.
+- Enable or disable adaptive tempo behaviour.
+- Adjust brightness and minimum pulse glow.
+- Configure inactivity and low-battery shutoff thresholds.
+- Select automatic or manual audio endpoint behaviour where configured.
+- Choose a hardware backend or use automatic detection.
 
-Optional ambient screen sampling is off by default and should remain
-opt-in.
+Optional ambient screen sampling is disabled by default and remains opt-in.
 
-## Command-line reference
+## Command-line options
 
-  -----------------------------------------------------------------------
-  Command                             Description
-  ----------------------------------- -----------------------------------
-  `python main.py`                    Launch the application with the
-                                      system tray interface.
-
-  `python main.py --backend auto`     Launch using automatic backend
-                                      detection.
-
-  `python main.py --backend clevo`    Select a specific backend. Other
-                                      choices: `asus`, `lenovo`,
-                                      `lamparray`, `openrgb`.
-
-  `python main.py --headless`         Run without the system tray icon.
-
-  `python main.py --probe`            Perform a read-only probe of the
-                                      available hardware backends.
-  -----------------------------------------------------------------------
+| Command | Description |
+|---|---|
+| `python main.py` | Launch the application with the system tray interface. |
+| `python main.py --backend auto` | Launch using automatic backend detection. |
+| `python main.py --backend clevo` | Select a specific backend. Other choices: `asus`, `lenovo`, `lamparray`, `openrgb`. |
+| `python main.py --headless` | Run without the system tray icon. |
+| `python main.py --probe` | Perform a read-only probe of available hardware backends. |
 
 ## Start with Windows
 
-The repository includes `install.ps1` and `uninstall.ps1` for Task
-Scheduler-based startup.
+The repository includes `install.ps1` and `uninstall.ps1` for Task Scheduler-based startup.
 
-Run `install.ps1` from an **Administrator PowerShell** session to
-register and start the logon task. Run `uninstall.ps1` to remove that
-task.
+Run `install.ps1` from an **Administrator PowerShell** session to register and start the logon task. Run `uninstall.ps1` to remove that task.
 
-A Startup-folder shortcut is another option. Use **one startup method
-only**; enabling both can launch duplicate instances.
-
-The Task Scheduler script locates `pythonw.exe` through `PATH`. Make
-sure it resolves to the Python installation that has the project
-dependencies installed before registering the task.
+A Startup-folder shortcut is an alternative. Use **one startup method only**; enabling both can launch duplicate instances. The Task Scheduler script resolves `pythonw.exe` through `PATH`, so ensure it points to the Python installation containing this project's dependencies.
 
 ## Development and testing
 
 Run the test suite:
 
-``` powershell
+```powershell
 python -m unittest discover -s tests -v
 ```
 
 Run Ruff lint checks:
 
-``` powershell
+```powershell
 ruff check .
 ```
 
 ## Privacy and local operation
 
--   Audio analysis uses system-output loopback rather than microphone
-    input.
--   Wallpaper and media-artwork color extraction are performed locally.
--   Optional ambient sampling is disabled by default, subject to runtime
-    gates, and designed to process frames in memory without saving them.
--   `config.json` and `*.log` are excluded by `.gitignore`; do not
-    commit local logs or personal configuration.
--   The application does not need to upload screen frames or audio to
-    operate its local lighting pipeline.
+- Audio analysis uses system-output loopback rather than microphone input.
+- Wallpaper and media-artwork colour extraction are performed locally.
+- Optional ambient sampling is disabled by default, gated by runtime conditions and designed to process frames in memory without saving them.
+- `config.json` and `*.log` are excluded by `.gitignore`; do not commit local logs or personal configuration.
+- The local lighting pipeline does not require uploading screen frames or audio.
 
-These statements describe the project's intended local processing
-boundaries; they are not a security audit of Windows, third-party
-drivers, or optional dependencies.
+These statements describe the project's intended local-processing boundaries; they are not a security audit of Windows, third-party drivers or optional dependencies.
 
 ## Roadmap
 
-Areas for future development include:
-
--   Broader hardware and firmware coverage.
--   More robust device diagnostics and endpoint inspection.
--   Further refinement of audio-reactive modes and multi-zone
-    transitions.
--   Improved setup guidance and compatibility reporting.
+- Broader hardware and firmware coverage.
+- More robust device diagnostics and endpoint inspection.
+- Further refinement of audio-reactive modes and multi-zone transitions.
+- Improved setup guidance and compatibility reporting.
 
 ## Contributing
 
@@ -325,14 +184,13 @@ Bug reports and contributions are welcome.
 
 When reporting a hardware issue, include:
 
-1.  Windows version/build.
-2.  Laptop and keyboard model.
-3.  Selected backend.
-4.  Output from `python main.py --probe`.
-5.  Relevant, redacted log excerpts when needed.
+1. Windows version and build.
+2. Laptop and keyboard model.
+3. Selected backend.
+4. Output from `python main.py --probe`.
+5. Relevant, redacted log excerpts when needed.
 
-Please remove personal paths or other sensitive information before
-sharing logs.
+Remove personal paths and other sensitive information before sharing logs.
 
 ## License
 
