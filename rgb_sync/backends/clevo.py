@@ -1,69 +1,75 @@
 import ctypes
-from ctypes import c_int, c_ubyte
-import os
+from ctypes import c_ubyte, c_uint32
 from pathlib import Path
 from .base import BackendUnavailableError, KeyboardBackend
 
 
-def _find_dchu_dll() -> Path:
-    candidates = [
+def _find_dchu_dll() -> Path | None:
+    for candidate in (
         Path(r"C:\Program Files (x86)\ControlCenter\InsydeDCHU.dll"),
+        Path(r"C:\Program Files (x86)\ControlCenter\DCHU\InsydeDCHU.dll"),
+        Path(r"C:\Program Files (x86)\ControlCenter\AppInstall\InsydeDCHU.dll"),
+        Path(r"C:\Program Files\OEM\InsydeDCHU\x64\InsydeDCHU.dll"),
+        Path(r"C:\Program Files (x86)\OEM\InsydeDCHU\x64\InsydeDCHU.dll"),
         Path(r"C:\Windows\System32\InsydeDCHU.dll"),
-        Path(r"C:\Program Files\ControlCenter\InsydeDCHU.dll"),
-    ]
-    for path in candidates:
-        if path.exists():
-            return path
-    for root in (r"C:\Program Files (x86)", r"C:\Program Files"):
-        if Path(root).exists():
-            for match in Path(root).rglob("InsydeDCHU.dll"):
-                return match
-    raise BackendUnavailableError("InsydeDCHU.dll not found.")
+    ):
+        if candidate.exists():
+            return candidate
+    return None
+
+
+def _load_dchu_dll(dll_path: Path):
+    dll = ctypes.WinDLL(str(dll_path))
+    dll.SetDCHU_Data.argtypes = [c_uint32, ctypes.POINTER(c_ubyte), c_uint32]
+    dll.SetDCHU_Data.restype = ctypes.c_long
+    return dll
 
 
 class ClevoDCHUBackend(KeyboardBackend):
-    """Clevo / Acer ALG ODM backend via InsydeDCHU.dll (ACPI command 0x67)."""
+    """Direct Clevo / Acer ALG keyboard RGB controller via InsydeDCHU.dll (0x67)."""
 
     id = "clevo"
     name = "Clevo / Acer ALG (InsydeDCHU)"
 
+    @classmethod
+    def probe_read_only(cls) -> tuple[bool, bool, str]:
+        dll_path = _find_dchu_dll()
+        if dll_path is None:
+            return (False, False, "InsydeDCHU.dll not found.")
+        try:
+            _load_dchu_dll(dll_path)
+        except Exception as exc:
+            return (False, False, f"InsydeDCHU.dll load check failed: {exc}")
+        return (True, False, f"Detected ({dll_path.name})")
+
     def __init__(self):
         dll_path = _find_dchu_dll()
+        if dll_path is None:
+            raise BackendUnavailableError("InsydeDCHU.dll not found.")
         try:
-            if hasattr(os, "add_dll_directory"):
-                os.add_dll_directory(str(dll_path.parent))
-            self.dll = ctypes.WinDLL(str(dll_path), winmode=0)
-            self.dll.SetDCHU_Data.argtypes = [c_int, ctypes.POINTER(c_ubyte), c_int]
-            self.dll.SetDCHU_Data.restype = c_int
+            self.dll = _load_dchu_dll(dll_path)
         except Exception as exc:
-            raise BackendUnavailableError(f"Failed to load {dll_path}: {exc}") from exc
+            raise BackendUnavailableError(f"Failed loading InsydeDCHU.dll: {exc}") from exc
 
-        self.last_rgb: tuple[int, int, int] | None = None
-        self.last_brightness: int | None = None
-
-        probe = (c_ubyte * 4)(255, 0x00, 0x00, 0xF4)
-        rc = self.dll.SetDCHU_Data(0x67, probe, 4)
-        if rc < 0:
-            raise BackendUnavailableError(f"SetDCHU_Data(0x67) probe failed with rc={rc}")
         self.last_brightness = 255
+        self.last_rgb: tuple[int, int, int] | None = None
 
     def set_brightness(self, brightness: int, force: bool = False) -> None:
         level = max(0, min(255, int(brightness)))
         if not force and level == self.last_brightness:
             return
-        payload = (c_ubyte * 4)(level, 0x00, 0x00, 0xF4)
-        self.dll.SetDCHU_Data(0x67, payload, 4)
         self.last_brightness = level
+        if self.last_rgb is not None:
+            self.set_color(*self.last_rgb, force=True)
 
     def set_color(self, r: int, g: int, b: int, force: bool = False) -> None:
-        rgb = (
-            max(0, min(255, int(r))),
-            max(0, min(255, int(g))),
-            max(0, min(255, int(b))),
-        )
+        rgb = (max(0, min(255, int(r))), max(0, min(255, int(g))), max(0, min(255, int(b))))
         if not force and rgb == self.last_rgb:
             return
-        # CLV0001 firmware expects GRB byte order followed by 0xF0
-        payload = (c_ubyte * 4)(rgb[1], rgb[0], rgb[2], 0xF0)
+        scale = self.last_brightness / 255.0
+        sr = int(round(rgb[0] * scale))
+        sg = int(round(rgb[1] * scale))
+        sb = int(round(rgb[2] * scale))
+        payload = (c_ubyte * 4)(sg, sr, sb, 0xF0)
         self.dll.SetDCHU_Data(0x67, payload, 4)
         self.last_rgb = rgb

@@ -35,6 +35,11 @@ class KeyboardBackend(ABC):
     name: str = "Unknown Backend"
     supports_zones: bool = False
 
+    @classmethod
+    def probe_read_only(cls) -> tuple[bool, bool, str]:
+        """Read-only capability check returning (available, supports_zones, detail)."""
+        return (False, bool(cls.supports_zones), "Read-only probe not implemented.")
+
     @abstractmethod
     def set_brightness(self, brightness: int, force: bool = False) -> None:
         """Sets hardware brightness on a 0..255 scale."""

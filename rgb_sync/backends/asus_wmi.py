@@ -17,8 +17,8 @@ from .hid_win32 import (
 )
 
 IOCTL_ATK_ACPI = 0x0022240C
-METHOD_DEVS = 0x53564544  # "DEVS"
-METHOD_DSTS = 0x53545344  # "DSTS"
+METHOD_DEVS = 0x53564544
+METHOD_DSTS = 0x53545344
 
 DEV_TUF_KB = 0x00100056
 DEV_TUF_KB2 = 0x0010005A
@@ -41,11 +41,50 @@ _kernel32.DeviceIoControl.argtypes = [
 _kernel32.DeviceIoControl.restype = ctypes.c_bool
 
 
+def _open_atkacpi_handle() -> c_void_p | None:
+    handle = _kernel32.CreateFileW(
+        r"\\.\ATKACPI",
+        GENERIC_READ | GENERIC_WRITE,
+        FILE_SHARE_READ | FILE_SHARE_WRITE,
+        None,
+        OPEN_EXISTING,
+        0,
+        None,
+    )
+    if not handle or handle == INVALID_HANDLE_VALUE:
+        return None
+    return handle
+
+
+def _has_aura_hid_device() -> bool:
+    for _path, _pid, caps in iter_hid_devices(ASUS_VENDOR_ID):
+        if caps.UsagePage == AURA_USAGE_PAGE and caps.FeatureReportByteLength >= 17:
+            return True
+    return False
+
+
 class AsusWMIBackend(KeyboardBackend):
-    """Direct ASUS TUF (\\\\.\\ATKACPI) and ROG Aura USB HID (0x0B05) keyboard backend."""
+    r"""Direct ASUS TUF (\\.\ATKACPI) and ROG Aura USB HID (0x0B05) keyboard backend."""
 
     id = "asus"
     name = "ASUS ROG / TUF (ATKACPI & Aura HID)"
+
+    @classmethod
+    def probe_read_only(cls) -> tuple[bool, bool, str]:
+        has_aura = _has_aura_hid_device()
+        acpi = _open_atkacpi_handle()
+        has_acpi = acpi is not None
+        if acpi is not None:
+            close_hid_handle(acpi)
+
+        if not has_acpi and not has_aura:
+            return (False, False, "ATKACPI and ASUS Aura HID (0x0B05) not found.")
+        parts = []
+        if has_acpi:
+            parts.append("ATKACPI")
+        if has_aura:
+            parts.append("Aura HID")
+        return (True, False, "Detected (" + " + ".join(parts) + ")")
 
     def __init__(self):
         self._acpi_handle: c_void_p | None = None
@@ -64,20 +103,11 @@ class AsusWMIBackend(KeyboardBackend):
         self.last_brightness_step: int | None = None
 
     def _init_atkacpi(self) -> None:
-        handle = _kernel32.CreateFileW(
-            r"\\.\ATKACPI",
-            GENERIC_READ | GENERIC_WRITE,
-            FILE_SHARE_READ | FILE_SHARE_WRITE,
-            None,
-            OPEN_EXISTING,
-            0,
-            None,
-        )
-        if not handle or handle == INVALID_HANDLE_VALUE:
+        handle = _open_atkacpi_handle()
+        if handle is None:
             return
 
         self._acpi_handle = handle
-        # Wake TUF keyboard power gate (retry without SAVE bit 0x100 for 2025+ EC firmware)
         if self._acpi_devs_u32(DEV_TUF_KB_STATE, 0x000A01BD) == 0:
             self._acpi_devs_u32(DEV_TUF_KB_STATE, 0x000A00BD)
         self._has_kb2 = self._acpi_dsts(DEV_TUF_KB2) > 0
@@ -156,8 +186,8 @@ class AsusWMIBackend(KeyboardBackend):
             pkt[0] = 0x5D
             pkt[1] = cmd
             if cmd == 0xB3 and report_len >= 7:
-                pkt[2] = 0x00  # All zones
-                pkt[3] = 0x00  # Static mode
+                pkt[2] = 0x00
+                pkt[3] = 0x00
                 pkt[4] = r
                 pkt[5] = g
                 pkt[6] = b
@@ -167,7 +197,6 @@ class AsusWMIBackend(KeyboardBackend):
         level = max(0, min(255, int(brightness)))
         self.brightness_scale = level / 255.0
 
-        # TUF EC supports 4 discrete brightness steps: 0=Off, 1=33%, 2=66%, 3=100%
         if level == 0:
             step = 0
         elif level <= 95:
@@ -185,14 +214,9 @@ class AsusWMIBackend(KeyboardBackend):
             self.set_color(*self.last_rgb, force=force)
 
     def set_color(self, r: int, g: int, b: int, force: bool = False) -> None:
-        raw = (
-            max(0, min(255, int(r))),
-            max(0, min(255, int(g))),
-            max(0, min(255, int(b))),
-        )
+        raw = (max(0, min(255, int(r))), max(0, min(255, int(g))), max(0, min(255, int(b))))
         self.last_rgb = raw
 
-        # Scale RGB smoothly on Aura HID (and between TUF discrete brightness steps)
         scaled = (
             int(round(raw[0] * self.brightness_scale)),
             int(round(raw[1] * self.brightness_scale)),
@@ -203,7 +227,6 @@ class AsusWMIBackend(KeyboardBackend):
             return
 
         if self._acpi_handle is not None:
-            # TUF RGB packet: [0xB3, mode=0x00 (static), R, G, B, speed=0xF5]
             tuf_pkt = bytes((0xB3, 0x00, raw[0], raw[1], raw[2], 0xF5))
             self._acpi_devs_bytes(DEV_TUF_KB, tuf_pkt)
             if self._has_kb2:

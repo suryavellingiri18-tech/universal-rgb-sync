@@ -8,6 +8,12 @@ LEGION_REPORT_ID = 0xCC
 LEGION_REPORT_LEN = 33
 
 
+def _matches_legion_caps(caps) -> bool:
+    return caps.FeatureReportByteLength == LEGION_REPORT_LEN and (
+        caps.UsagePage == LEGION_USAGE_PAGE or caps.Usage == LEGION_REPORT_ID
+    )
+
+
 class LenovoHIDBackend(KeyboardBackend):
     """Direct Lenovo Legion / LOQ 4-zone RGB HID backend (ITE 0x048D, Report 0xCC)."""
 
@@ -15,13 +21,22 @@ class LenovoHIDBackend(KeyboardBackend):
     name = "Lenovo Legion / LOQ (4-Zone HID)"
     supports_zones = True
 
+    @classmethod
+    def probe_read_only(cls) -> tuple[bool, bool, str]:
+        count = sum(
+            1
+            for _path, _pid, caps in iter_hid_devices(LENOVO_ITE_VID)
+            if _matches_legion_caps(caps)
+        )
+        if count == 0:
+            return (False, True, "No Lenovo Legion 4-zone RGB HID device (0x048D) found.")
+        return (True, True, f"Detected ({count} HID interface(s))")
+
     def __init__(self):
         self._handles: list[c_void_p] = []
 
         for path, _pid, caps in iter_hid_devices(LENOVO_ITE_VID):
-            if caps.FeatureReportByteLength == LEGION_REPORT_LEN and (
-                caps.UsagePage == LEGION_USAGE_PAGE or caps.Usage == LEGION_REPORT_ID
-            ):
+            if _matches_legion_caps(caps):
                 h = open_hid_handle(path)
                 if h is not None:
                     self._handles.append(h)

@@ -10,11 +10,28 @@ except ImportError:
     HAS_OPENRGB = False
 
 
+def _can_reach_sdk(host: str, port: int, timeout: float = 0.35) -> bool:
+    try:
+        with socket.create_connection((host, port), timeout=timeout):
+            return True
+    except OSError:
+        return False
+
+
 class OpenRGBBackend(KeyboardBackend):
     """OpenRGB Local SDK backend (connects to 127.0.0.1:6742)."""
 
     id = "openrgb"
     name = "OpenRGB Local SDK (127.0.0.1:6742)"
+    supports_zones = True
+
+    @classmethod
+    def probe_read_only(cls) -> tuple[bool, bool, str]:
+        if not HAS_OPENRGB:
+            return (False, True, "openrgb-python not installed.")
+        if not _can_reach_sdk("127.0.0.1", 6742):
+            return (False, True, "OpenRGB unreachable at 127.0.0.1:6742")
+        return (True, True, "SDK reachable at 127.0.0.1:6742")
 
     def __init__(self, host: str = "127.0.0.1", port: int = 6742):
         if not HAS_OPENRGB:
@@ -36,11 +53,8 @@ class OpenRGBBackend(KeyboardBackend):
 
     @staticmethod
     def _connect_client(host: str, port: int):
-        try:
-            with socket.create_connection((host, port), timeout=0.35):
-                pass
-        except OSError as exc:
-            raise BackendUnavailableError(f"OpenRGB unreachable at {host}:{port}") from exc
+        if not _can_reach_sdk(host, port):
+            raise BackendUnavailableError(f"OpenRGB unreachable at {host}:{port}")
         try:
             return OpenRGBClient(host, port, "UniversalRGBSync")
         except Exception as exc:

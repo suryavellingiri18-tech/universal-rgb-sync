@@ -19,11 +19,43 @@ except ImportError:
         HAS_WINRT_LIGHTS = False
 
 
+def _run_coro_once(coro, timeout: float = 3.0):
+    loop = asyncio.new_event_loop()
+    try:
+        return loop.run_until_complete(asyncio.wait_for(coro, timeout=timeout))
+    finally:
+        loop.close()
+
+
+async def _query_connected_arrays() -> list[tuple[object, bool]]:
+    devices = await DeviceInformation.find_all_async(LampArray.get_device_selector())
+    found: list[tuple[object, bool]] = []
+    for dev in devices:
+        arr = await LampArray.from_id_async(dev.id)
+        if arr is not None and arr.is_connected:
+            is_multi = int(getattr(arr, "lamp_count", 0)) > 1
+            found.append((arr, is_multi))
+    return found
+
+
 class WindowsLampArrayBackend(KeyboardBackend):
     """Windows 11 Dynamic Lighting backend via WinRT Windows.Devices.Lights.LampArray."""
 
     id = "lamparray"
     name = "Windows 11 Dynamic Lighting (LampArray)"
+
+    @classmethod
+    def probe_read_only(cls) -> tuple[bool, bool, str]:
+        if not HAS_WINRT_LIGHTS:
+            return (False, False, "WinRT Lights packages not installed.")
+        try:
+            arrays = _run_coro_once(_query_connected_arrays())
+        except Exception as exc:
+            return (False, False, f"LampArray read-only query failed: {exc}")
+        if not arrays:
+            return (False, False, "No Windows Dynamic Lighting (LampArray) devices found.")
+        has_zones = any(is_multi for _, is_multi in arrays)
+        return (True, has_zones, f"Detected ({len(arrays)} LampArray device(s))")
 
     def __init__(self):
         if not HAS_WINRT_LIGHTS:

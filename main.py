@@ -27,7 +27,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--probe",
         action="store_true",
-        help="Test all 5 hardware backends, print detected controllers, and exit",
+        help="Read-only probe of all 5 hardware backends without writing hardware state",
     )
     return parser.parse_args()
 
@@ -35,19 +35,19 @@ def parse_args() -> argparse.Namespace:
 def _print_probe_entry(entry: dict[str, object]) -> None:
     if entry["available"]:
         zone_tag = "multi-zone" if entry["zones"] else "single-zone"
-        print(f"[OK] {entry['id']:<10} {entry['name']} [{zone_tag}]")
+        print(f"[OK] {entry['id']:<10} {entry['name']} [{zone_tag}] ({entry['detail']})")
         return
     print(f"[--] {entry['id']:<10} {entry['name']}")
     print(f"               Reason: {entry['detail']}")
 
 
 def run_probe() -> int:
-    """Probes all hardware backends and prints a detection report."""
+    """Runs read-only hardware backend checks and prints a detection report."""
     results = probe_backends()
     detected = [str(r["id"]) for r in results if r["available"]]
     total = len(results)
 
-    print("Universal RGB Sync - Hardware Backend Probe\n")
+    print("Universal RGB Sync - Read-Only Hardware Backend Probe\n")
     for entry in results:
         _print_probe_entry(entry)
 
